@@ -56,3 +56,5 @@ newman/
 
 Helpers/PasswordHasher.cs
 Helpers/ImageNameHasher.cs
+/Media
+/wwwroot/uploads

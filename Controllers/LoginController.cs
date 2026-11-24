@@ -1,21 +1,23 @@
 using Cosplabuilder.Helpers;
 using Cosplabuilder.Models;
+using Cosplabuilder.Services;
 using Cosplabuilder.Views.Data;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
-using System.Security.Claims;
 
 namespace Cosplabuilder.Controllers
 {
     public class LoginController : Controller
     {
         private readonly AppDBContext _db;
+        private readonly OAuthTokenService _oauthService;
 
-        public LoginController(AppDBContext db)
+        public LoginController(AppDBContext db, OAuthTokenService oauthService)
         {
             _db = db;
+            _oauthService = oauthService;
         }
 
         [HttpGet("/login")]
@@ -30,6 +32,8 @@ namespace Cosplabuilder.Controllers
         [HttpPost("/Login/Index")]
         public async Task<IActionResult> Login(string usernameOrEmail, string password, string? returnUrl = null)
         {
+            ViewData["ReturnUrl"] = returnUrl;
+
             if (string.IsNullOrWhiteSpace(usernameOrEmail) || string.IsNullOrWhiteSpace(password))
             {
                 HttpContext.Response.StatusCode = StatusCodes.Status400BadRequest;
@@ -49,30 +53,9 @@ namespace Cosplabuilder.Controllers
                 return View("Index");
             }
 
-            string roleName = user.Type >= 1 ? UserRoles.Admin : UserRoles.Member;
-
-            var claims = new List<Claim>
-            {
-                new(ClaimTypes.NameIdentifier, user.Id.ToString()),
-                new(ClaimTypes.Name, user.Username),
-                new(ClaimTypes.Email, user.Email),
-                new(ClaimTypes.Role, roleName),
-                new("Currency", user.Currency),
-                new("Language", user.Language),
-                new("AvatarUrl", ImageNameHasher.ResolveImageUrl(user.AvatarImage?.FilePath) ?? string.Empty)
-            };
-
-            var identity = new ClaimsIdentity(claims, CookieAuthenticationDefaults.AuthenticationScheme);
-            var principal = new ClaimsPrincipal(identity);
-
-            await HttpContext.SignInAsync(
-                CookieAuthenticationDefaults.AuthenticationScheme,
-                principal,
-                new AuthenticationProperties
-                {
-                    IsPersistent = true,
-                    ExpiresUtc = DateTimeOffset.UtcNow.AddDays(7)
-                });
+            string scope = user.Type >= 1 ? OAuthScopes.DefaultAdminScope : OAuthScopes.DefaultMemberScope;
+            var tokens = await _oauthService.IssueTokenPairAsync(user, "cosplabuilder-web", scope, "local");
+            _oauthService.SetAuthCookies(Response, tokens);
 
             if (!string.IsNullOrWhiteSpace(returnUrl) && Url.IsLocalUrl(returnUrl))
             {
@@ -86,8 +69,35 @@ namespace Cosplabuilder.Controllers
         [HttpPost("/Login/Logout")]
         public async Task<IActionResult> Logout()
         {
+            int? userId = UserAccess.GetUserId(User);
+            string? jti = UserAccess.GetTokenJti(User);
+            DateTime? exp = UserAccess.GetTokenExpirationUtc(User);
+
+            if (string.IsNullOrWhiteSpace(jti) && Request.Cookies.TryGetValue(OAuthTokenService.AccessTokenCookieName, out var accessCookie))
+            {
+                var principal = _oauthService.ValidateJwtPrincipal(accessCookie);
+                if (principal != null)
+                {
+                    userId ??= UserAccess.GetUserId(principal);
+                    jti = UserAccess.GetTokenJti(principal);
+                    exp = UserAccess.GetTokenExpirationUtc(principal);
+                }
+            }
+
+            Request.Cookies.TryGetValue(OAuthTokenService.RefreshTokenCookieName, out var refreshCookie);
+
+            await _oauthService.RevokeSessionTokensAsync(
+                userId,
+                jti,
+                exp,
+                refreshCookie,
+                revokeAllForUser: false,
+                reason: "Browser logout");
+
+            _oauthService.ClearAuthCookies(Response);
             await HttpContext.SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme);
-            TempData["FlashSuccess"] = "You have been signed out.";
+
+            TempData["FlashSuccess"] = "You have been signed out and your session tokens were revoked.";
             return RedirectToAction("Index", "Home");
         }
     }

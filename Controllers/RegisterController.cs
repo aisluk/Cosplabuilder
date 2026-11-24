@@ -2,11 +2,8 @@ using Cosplabuilder.Helpers;
 using Cosplabuilder.Models;
 using Cosplabuilder.Services;
 using Cosplabuilder.Views.Data;
-using Microsoft.AspNetCore.Authentication;
-using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
-using System.Security.Claims;
 
 namespace Cosplabuilder.Controllers
 {
@@ -14,11 +11,16 @@ namespace Cosplabuilder.Controllers
     {
         private readonly AppDBContext _db;
         private readonly EmailService _emailService;
+        private readonly OAuthTokenService _oauthService;
 
-        public RegisterController(AppDBContext db, EmailService emailService)
+        public RegisterController(
+            AppDBContext db,
+            EmailService emailService,
+            OAuthTokenService oauthService)
         {
             _db = db;
             _emailService = emailService;
+            _oauthService = oauthService;
         }
 
         [HttpGet("/register")]
@@ -107,34 +109,23 @@ namespace Cosplabuilder.Controllers
             _db.Users.Add(newUser);
             await _db.SaveChangesAsync();
 
-            Image? img = null;
             if (avatarFile != null && avatarFile.Length > 0)
             {
-                img = await _emailService.SaveUploadedImageAsync(
+                Image img = await _emailService.SaveUploadedImageAsync(
                     _db,
                     avatarFile,
                     $"{username} avatar",
                     newUser.Id);
 
                 newUser.ImageId = img.Id;
+                newUser.AvatarImage = img;
                 await _db.SaveChangesAsync();
             }
 
             _emailService.SendNotification(newUser.Email, "Welcome to Cosplabuilder!", $"Hello {newUser.Username}, your account is ready.");
 
-            var claims = new List<Claim>
-            {
-                new(ClaimTypes.NameIdentifier, newUser.Id.ToString()),
-                new(ClaimTypes.Name, newUser.Username),
-                new(ClaimTypes.Email, newUser.Email),
-                new(ClaimTypes.Role, UserRoles.Member),
-                new("Currency", newUser.Currency),
-                new("Language", newUser.Language),
-                new("AvatarUrl", ImageNameHasher.ResolveImageUrl(img?.FilePath) ?? string.Empty)
-            };
-
-            var identity = new ClaimsIdentity(claims, CookieAuthenticationDefaults.AuthenticationScheme);
-            await HttpContext.SignInAsync(CookieAuthenticationDefaults.AuthenticationScheme, new ClaimsPrincipal(identity));
+            var tokens = await _oauthService.IssueTokenPairAsync(newUser, "cosplabuilder-web", OAuthScopes.DefaultMemberScope, "local");
+            _oauthService.SetAuthCookies(Response, tokens);
 
             TempData["FlashSuccess"] = $"Welcome, {newUser.Username}! Your account has been created.";
             return RedirectToAction("Index", "Profile");

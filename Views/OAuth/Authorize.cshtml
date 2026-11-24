@@ -1,0 +1,50 @@
+@{
+    ViewData["Title"] = "Authorize Application";
+    string clientId = ViewData["ClientId"] as string ?? string.Empty;
+    string clientName = ViewData["ClientName"] as string ?? clientId;
+    string redirectUri = ViewData["RedirectUri"] as string ?? string.Empty;
+    string scope = ViewData["Scope"] as string ?? string.Empty;
+    string? state = ViewData["State"] as string;
+    string? codeChallenge = ViewData["CodeChallenge"] as string;
+    string? codeChallengeMethod = ViewData["CodeChallengeMethod"] as string;
+    string username = ViewData["Username"] as string ?? "Member";
+    string userRole = ViewData["UserRole"] as string ?? "Member";
+    var scopeList = scope.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+}
+
+<div class="cb-panel cb-auth-card">
+    <h1 class="cb-panel-title">Authorize @clientName</h1>
+    <p class="cb-card-desc">
+        Signed in as <strong>@username</strong> (<span class="cb-badge cb-role-member">@userRole</span>).
+        The application <code>@clientId</code> is requesting OAuth 2.0 access to your Cosplabuilder account.
+    </p>
+
+    <div class="cb-form-group">
+        <label class="cb-label">Requested Permissions (Scopes)</label>
+        <ul>
+            @foreach (string s in scopeList)
+            {
+                <li><code>@s</code></li>
+            }
+        </ul>
+    </div>
+
+    <div class="cb-form-group">
+        <label class="cb-label">Redirect Target</label>
+        <div><code>@redirectUri</code></div>
+    </div>
+
+    <form method="post" action="/oauth/authorize">
+        <input type="hidden" name="clientId" value="@clientId" />
+        <input type="hidden" name="redirectUri" value="@redirectUri" />
+        <input type="hidden" name="scope" value="@scope" />
+        <input type="hidden" name="state" value="@state" />
+        <input type="hidden" name="codeChallenge" value="@codeChallenge" />
+        <input type="hidden" name="codeChallengeMethod" value="@codeChallengeMethod" />
+
+        <div class="cb-hero-actions cb-mt-1">
+            <button type="submit" name="decision" value="approve" class="cb-btn cb-btn-primary">Approve &amp; Continue</button>
+            <button type="submit" name="decision" value="deny" class="cb-btn cb-btn-outline">Deny</button>
+        </div>
+    </form>
+</div>

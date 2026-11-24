@@ -29,6 +29,12 @@ namespace Cosplabuilder.Views.Data
         public DbSet<LanguageLookup> Languages => Set<LanguageLookup>();
         public DbSet<CurrencyLookup> Currencies => Set<CurrencyLookup>();
 
+        public DbSet<OAuthClient> OAuthClients => Set<OAuthClient>();
+        public DbSet<OAuthAuthorizationCode> OAuthAuthorizationCodes => Set<OAuthAuthorizationCode>();
+        public DbSet<RefreshToken> RefreshTokens => Set<RefreshToken>();
+        public DbSet<RevokedAccessToken> RevokedAccessTokens => Set<RevokedAccessToken>();
+        public DbSet<ExternalUserLogin> ExternalUserLogins => Set<ExternalUserLogin>();
+
         protected override void OnModelCreating(ModelBuilder modelBuilder)
         {
             base.OnModelCreating(modelBuilder);
@@ -146,6 +152,54 @@ namespace Cosplabuilder.Views.Data
                 entity.HasMany(r => r.Images)
                       .WithOne()
                       .HasForeignKey(i => i.ReferenceId)
+                      .OnDelete(DeleteBehavior.Cascade);
+            });
+
+            modelBuilder.Entity<OAuthClient>(entity =>
+            {
+                entity.ToTable("OAuthClient");
+                entity.HasKey(c => c.Id);
+                entity.HasIndex(c => c.ClientId).IsUnique();
+            });
+
+            modelBuilder.Entity<OAuthAuthorizationCode>(entity =>
+            {
+                entity.ToTable("OAuthAuthorizationCode");
+                entity.HasKey(ac => ac.Id);
+                entity.HasIndex(ac => ac.CodeHash).IsUnique();
+                entity.HasOne(ac => ac.User)
+                      .WithMany()
+                      .HasForeignKey(ac => ac.UserId)
+                      .OnDelete(DeleteBehavior.Cascade);
+            });
+
+            modelBuilder.Entity<RefreshToken>(entity =>
+            {
+                entity.ToTable("RefreshToken");
+                entity.HasKey(rt => rt.Id);
+                entity.HasIndex(rt => rt.TokenHash).IsUnique();
+                entity.HasIndex(rt => rt.FamilyId);
+                entity.HasOne(rt => rt.User)
+                      .WithMany()
+                      .HasForeignKey(rt => rt.UserId)
+                      .OnDelete(DeleteBehavior.Cascade);
+            });
+
+            modelBuilder.Entity<RevokedAccessToken>(entity =>
+            {
+                entity.ToTable("RevokedAccessToken");
+                entity.HasKey(r => r.Id);
+                entity.HasIndex(r => r.Jti).IsUnique();
+            });
+
+            modelBuilder.Entity<ExternalUserLogin>(entity =>
+            {
+                entity.ToTable("ExternalUserLogin");
+                entity.HasKey(el => el.Id);
+                entity.HasIndex(el => new { el.Provider, el.ProviderSubject }).IsUnique();
+                entity.HasOne(el => el.User)
+                      .WithMany()
+                      .HasForeignKey(el => el.UserId)
                       .OnDelete(DeleteBehavior.Cascade);
             });
         }

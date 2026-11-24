@@ -10,6 +10,57 @@
 </div>
 
 <div class="cb-panel">
+    <h2 class="cb-panel-title">OAuth 2.0 &amp; JWT Authentication Endpoints</h2>
+    <div class="cb-table-wrap">
+        <table class="cb-table">
+            <thead>
+                <tr>
+                    <th>Endpoint</th>
+                    <th>HTTP Verb &amp; URL</th>
+                    <th>Description</th>
+                    <th>Status Codes</th>
+                </tr>
+            </thead>
+            <tbody>
+                <tr>
+                    <td><strong>Discovery</strong></td>
+                    <td><code>GET /.well-known/oauth-authorization-server</code></td>
+                    <td>OAuth 2.0 authorization server metadata (RFC 8414).</td>
+                    <td>200</td>
+                </tr>
+                <tr>
+                    <td><strong>Authorize</strong></td>
+                    <td><code>GET /oauth/authorize</code> &amp; <code>POST /oauth/authorize</code></td>
+                    <td>Authorization Code + PKCE (S256) consent endpoint for mobile &amp; web clients.</td>
+                    <td>200, 302, 400, 401</td>
+                </tr>
+                <tr>
+                    <td><strong>Token</strong></td>
+                    <td><code>POST /oauth/token</code></td>
+                    <td>Issues JWT Access Token + Refresh Token (<code>authorization_code</code>, <code>refresh_token</code>, <code>password</code>, <code>client_credentials</code>, <code>external_token</code>).</td>
+                    <td>200, 400, 401</td>
+                </tr>
+                <tr>
+                    <td><strong>Revoke / Introspect</strong></td>
+                    <td><code>POST /oauth/revoke</code> &amp; <code>POST /oauth/introspect</code></td>
+                    <td>Revokes refresh/access tokens or checks active status.</td>
+                    <td>200, 400, 401</td>
+                </tr>
+                <tr>
+                    <td><strong>Auth JSON API</strong></td>
+                    <td><code>POST /api/auth/register</code>, <code>/login</code>, <code>/refresh</code>, <code>/logout</code>, <code>/external/{provider}</code>, <code>GET /api/auth/me</code></td>
+                    <td>JSON authentication endpoints for mobile &amp; SPA clients using <code>Authorization: Bearer &lt;jwt&gt;</code>.</td>
+                    <td>200, 201, 400, 401, 409, 422</td>
+                </tr>
+            </tbody>
+        </table>
+    </div>
+    <p class="cb-card-desc cb-mt-1">
+        Standard OAuth 2.0 errors (RFC 6749): <code>invalid_request</code> (400), <code>invalid_client</code> (401), <code>invalid_grant</code> (400), <code>unauthorized_client</code> (400), <code>unsupported_grant_type</code> (400), <code>invalid_scope</code> (400).
+    </p>
+</div>
+
+<div class="cb-panel">
     <h2 class="cb-panel-title">REST Endpoints</h2>
     <div class="cb-table-wrap">
         <table class="cb-table">

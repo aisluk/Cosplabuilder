@@ -14,11 +14,13 @@ namespace Cosplabuilder.Controllers
     {
         private readonly AppDBContext _db;
         private readonly EmailService _emailService;
+        private readonly OAuthTokenService _oauthService;
 
-        public ProfileController(AppDBContext db, EmailService emailService)
+        public ProfileController(AppDBContext db, EmailService emailService, OAuthTokenService oauthService)
         {
             _db = db;
             _emailService = emailService;
+            _oauthService = oauthService;
         }
 
         [HttpGet("/profile")]
@@ -33,6 +35,11 @@ namespace Cosplabuilder.Controllers
             }
 
             bool isAdmin = UserAccess.IsAdmin(User);
+            if (!isAdmin && userId.HasValue && userId.Value != currentUserId.Value)
+            {
+                return RedirectToAction("Error", "Home", new { code = 403, message = "You cannot view another user's private dashboard." });
+            }
+
             int targetUserId = (isAdmin && userId.HasValue) ? userId.Value : currentUserId.Value;
 
             var profileUser = await _db.Users
@@ -172,27 +179,10 @@ namespace Cosplabuilder.Controllers
 
             await _db.SaveChangesAsync();
 
-            // Refresh authentication cookie so updated avatar, currency, and language appear across all pages immediately
-            string roleName = user.Type >= 1 ? UserRoles.Admin : UserRoles.Member;
-            var claims = new List<Claim>
-            {
-                new(ClaimTypes.NameIdentifier, user.Id.ToString()),
-                new(ClaimTypes.Name, user.Username),
-                new(ClaimTypes.Email, user.Email),
-                new(ClaimTypes.Role, roleName),
-                new("Currency", user.Currency),
-                new("Language", user.Language),
-                new("AvatarUrl", ImageNameHasher.ResolveImageUrl(activeAvatarPath) ?? string.Empty)
-            };
-            var identity = new ClaimsIdentity(claims, CookieAuthenticationDefaults.AuthenticationScheme);
-            await HttpContext.SignInAsync(
-                CookieAuthenticationDefaults.AuthenticationScheme,
-                new ClaimsPrincipal(identity),
-                new AuthenticationProperties
-                {
-                    IsPersistent = true,
-                    ExpiresUtc = DateTimeOffset.UtcNow.AddDays(7)
-                });
+            // Refresh JWT + Refresh Token cookies so updated avatar, currency, and language appear immediately
+            string scope = user.Type >= 1 ? OAuthScopes.DefaultAdminScope : OAuthScopes.DefaultMemberScope;
+            var refreshedTokens = await _oauthService.IssueTokenPairAsync(user, "cosplabuilder-web", scope, "local");
+            _oauthService.SetAuthCookies(Response, refreshedTokens);
 
             TempData["FlashSuccess"] = "Profile preferences updated.";
             return RedirectToAction("Index");

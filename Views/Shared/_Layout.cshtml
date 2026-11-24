@@ -41,7 +41,8 @@
 
         if (string.IsNullOrEmpty(navAvatarUrl))
         {
-            navAvatarUrl = ImageNameHasher.ResolveImageUrl(User.FindFirst("AvatarUrl")?.Value);
+            navAvatarUrl = ImageNameHasher.ResolveImageUrl(
+                User.FindFirst("avatar_url")?.Value ?? User.FindFirst("AvatarUrl")?.Value);
         }
     }
 }

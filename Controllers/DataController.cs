@@ -944,7 +944,7 @@ namespace Cosplabuilder.Controllers
                 if (existing == null) return RedirectToAction("Error", "Home", new { code = 404, message = "Material not found." });
 
                 var ownedMatIds = await _emailService.GetOwnedMaterialIdsAsync(_db, userId.Value);
-                if (!ownedMatIds.Contains(existing.Id))
+                if (!UserAccess.IsAdmin(User) && !ownedMatIds.Contains(existing.Id))
                 {
                     return RedirectToAction("Error", "Home", new { code = 403, message = "You can only edit your own materials." });
                 }
@@ -2042,6 +2042,16 @@ namespace Cosplabuilder.Controllers
             }
 
             int currentUserId = UserAccess.GetUserId(User)!.Value;
+            if (!UserAccess.IsAdmin(User) && userId.HasValue && userId.Value != currentUserId)
+            {
+                return StatusCode(StatusCodes.Status403Forbidden, new
+                {
+                    status = 403,
+                    error = "Forbidden",
+                    message = "You do not have permission to view another member's dashboard."
+                });
+            }
+
             int targetId = (UserAccess.IsAdmin(User) && userId.HasValue) ? userId.Value : currentUserId;
 
             User? user = await _db.Users.Include(u => u.AvatarImage).FirstOrDefaultAsync(u => u.Id == targetId);
@@ -2247,7 +2257,7 @@ namespace Cosplabuilder.Controllers
             if (mat == null) return NotFound(new { status = 404, error = "Not Found" });
 
             var ownedMatIds = await _emailService.GetOwnedMaterialIdsAsync(_db, currentUserId.Value);
-            if (!ownedMatIds.Contains(mat.Id))
+            if (!UserAccess.IsAdmin(User) && !ownedMatIds.Contains(mat.Id))
             {
                 return StatusCode(403, new { status = 403, error = "Forbidden" });
             }
