@@ -745,9 +745,8 @@ namespace Cosplabuilder.Services
             (bool valid, string? subject, string? email, string? displayName, string? failureReason) = normalizedProvider switch
             {
                 "google" => await VerifyGoogleIdTokenAsync(externalToken.Trim()),
-                "github" => await VerifyGitHubAccessTokenAsync(externalToken.Trim()),
                 "discord" => await VerifyDiscordAccessTokenAsync(externalToken.Trim()),
-                _ => (false, null, null, null, $"Unsupported external identity provider '{provider}'. Supported: google, github, discord.")
+                _ => (false, null, null, null, $"Unsupported external identity provider '{provider}'. Supported: google, discord.")
             };
 
             if (!valid || string.IsNullOrWhiteSpace(subject))
@@ -1064,38 +1063,6 @@ namespace Cosplabuilder.Services
             catch (Exception ex)
             {
                 return (false, null, null, null, $"Google token verification error: {ex.Message}");
-            }
-        }
-
-        private async Task<(bool Valid, string? Subject, string? Email, string? Name, string? Error)> VerifyGitHubAccessTokenAsync(string accessToken)
-        {
-            try
-            {
-                string endpoint = _config["ExternalAuth:GitHub:UserInfoEndpoint"] ?? "https://api.github.com/user";
-                var client = _httpClientFactory.CreateClient();
-                using var req = new HttpRequestMessage(HttpMethod.Get, endpoint);
-                req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
-                req.Headers.UserAgent.ParseAdd("Cosplabuilder-OAuth2/1.0");
-
-                using var resp = await client.SendAsync(req);
-                if (!resp.IsSuccessStatusCode)
-                {
-                    return (false, null, null, null, "GitHub rejected the provided access token.");
-                }
-
-                string json = await resp.Content.ReadAsStringAsync();
-                using var doc = JsonDocument.Parse(json);
-                var root = doc.RootElement;
-
-                string? id = root.TryGetProperty("id", out var idEl) ? idEl.ToString() : null;
-                string? login = root.TryGetProperty("login", out var loginEl) ? loginEl.GetString() : null;
-                string? email = root.TryGetProperty("email", out var emailEl) ? emailEl.GetString() : null;
-
-                return (!string.IsNullOrWhiteSpace(id), id, email, login, null);
-            }
-            catch (Exception ex)
-            {
-                return (false, null, null, null, $"GitHub token verification error: {ex.Message}");
             }
         }
 

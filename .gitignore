@@ -16,9 +16,11 @@ Helpers/ImageNameHasher.cs
 *.user
 *.userosscache
 *.sln.docstates
+*.slnx.user
+*.vsidx
 *.DotSettings.user
 
-# .NET Build results & NuGet outputs
+# .NET Build results, test artifacts & NuGet / JS package outputs
 [Bb]in/
 [Oo]bj/
 [Dd]ebug/
@@ -30,6 +32,33 @@ x86/
 bld/
 out/
 publish/
+artifacts/
+TestResults/
+*.trx
+*.coverage
+*.coveragexml
+*.nupkg
+*.snupkg
+project.lock.json
+project.fragment.lock.json
+node_modules/
+
+# Secrets, Certificates & Azure Publish Profiles
+appsettings.Local.json
+appsettings.*.local.json
+appsettings.Production.json
+.env
+.env.*
+secrets.json
+*.pubxml
+*.pubxml.user
+*.Publish.xml
+*.pfx
+*.pem
+*.key
+
+# Raw font download archive (used fonts are deployed in wwwroot/fonts/)
+Firjar,Kanit/
 
 # Logs, crash dumps, and temporary files
 [Ll]og/
@@ -53,8 +82,7 @@ Desktop.ini
 *.postman_globals.json
 .postman/
 newman/
-
-Helpers/PasswordHasher.cs
-Helpers/ImageNameHasher.cs
 /Media
 /wwwroot/uploads
+/obj/Debug
+/obj/Debug

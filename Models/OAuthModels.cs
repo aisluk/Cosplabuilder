@@ -6,15 +6,15 @@ namespace Cosplabuilder.Models
 {
     public static class OAuthErrorCodes
     {
-        public const string InvalidRequest = "invalid_request";
-        public const string InvalidClient = "invalid_client";
-        public const string InvalidGrant = "invalid_grant";
-        public const string UnauthorizedClient = "unauthorized_client";
-        public const string UnsupportedGrantType = "unsupported_grant_type";
-        public const string InvalidScope = "invalid_scope";
-        public const string UnsupportedResponseType = "unsupported_response_type";
-        public const string AccessDenied = "access_denied";
-        public const string InvalidToken = "invalid_token";
+        public const string InvalidRequest = "invalid_request"; // 400
+        public const string InvalidClient = "invalid_client"; // 401
+        public const string InvalidGrant = "invalid_grant"; // 400
+        public const string UnauthorizedClient = "unauthorized_client"; // 400
+        public const string UnsupportedGrantType = "unsupported_grant_type"; // 400
+        public const string InvalidScope = "invalid_scope"; // 400
+        public const string UnsupportedResponseType = "unsupported_response_type"; // 400
+        public const string AccessDenied = "access_denied"; // 400
+        public const string InvalidToken = "invalid_token"; // 400
     }
 
     public static class OAuthGrantTypes

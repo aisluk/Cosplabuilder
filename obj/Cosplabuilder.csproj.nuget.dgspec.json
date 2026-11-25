@@ -1,17 +1,17 @@
 {
   "format": 1,
   "restore": {
-    "B:\\Darbai\\saitynai\\Cosplabuilder\\Cosplabuilder.csproj": {}
+    "b:\\Darbai\\saitynai\\Cosplabuilder\\Cosplabuilder.csproj": {}
   },
   "projects": {
-    "B:\\Darbai\\saitynai\\Cosplabuilder\\Cosplabuilder.csproj": {
+    "b:\\Darbai\\saitynai\\Cosplabuilder\\Cosplabuilder.csproj": {
       "version": "1.0.0",
       "restore": {
-        "projectUniqueName": "B:\\Darbai\\saitynai\\Cosplabuilder\\Cosplabuilder.csproj",
+        "projectUniqueName": "b:\\Darbai\\saitynai\\Cosplabuilder\\Cosplabuilder.csproj",
         "projectName": "Cosplabuilder",
-        "projectPath": "B:\\Darbai\\saitynai\\Cosplabuilder\\Cosplabuilder.csproj",
+        "projectPath": "b:\\Darbai\\saitynai\\Cosplabuilder\\Cosplabuilder.csproj",
         "packagesPath": "C:\\Users\\aislu\\.nuget\\packages\\",
-        "outputPath": "B:\\Darbai\\saitynai\\Cosplabuilder\\obj\\",
+        "outputPath": "b:\\Darbai\\saitynai\\Cosplabuilder\\obj\\",
         "projectStyle": "PackageReference",
         "fallbackFolders": [
           "C:\\Program Files (x86)\\Microsoft Visual Studio\\Shared\\NuGetPackages"
@@ -52,6 +52,10 @@
           "framework": "net10.0",
           "targetAlias": "net10.0",
           "dependencies": {
+            "Microsoft.AspNetCore.Authentication.JwtBearer": {
+              "target": "Package",
+              "version": "[10.0.0, )"
+            },
             "Microsoft.EntityFrameworkCore": {
               "target": "Package",
               "version": "[9.0.12, )"

@@ -7,6 +7,10 @@
       "RelativeMoniker": "D:0:0:{CB9E5D32-88F2-90B6-B4EC-00AEADB48AE3}|Cosplabuilder.csproj|solutionrelative:views\\data\\index.cshtml||{40D31677-CBC0-4297-A9EF-89D907823A98}"
     },
     {
+      "AbsoluteMoniker": "D:0:0:{CB9E5D32-88F2-90B6-B4EC-00AEADB48AE3}|Cosplabuilder.csproj|b:\\darbai\\saitynai\\cosplabuilder\\views\\home\\index.cshtml||{40D31677-CBC0-4297-A9EF-89D907823A98}",
+      "RelativeMoniker": "D:0:0:{CB9E5D32-88F2-90B6-B4EC-00AEADB48AE3}|Cosplabuilder.csproj|solutionrelative:views\\home\\index.cshtml||{40D31677-CBC0-4297-A9EF-89D907823A98}"
+    },
+    {
       "AbsoluteMoniker": "D:0:0:{CB9E5D32-88F2-90B6-B4EC-00AEADB48AE3}|Cosplabuilder.csproj|b:\\darbai\\saitynai\\cosplabuilder\\helpers\\useraccess.cs||{A6C744A8-0E4A-4FC6-886A-064283054674}",
       "RelativeMoniker": "D:0:0:{CB9E5D32-88F2-90B6-B4EC-00AEADB48AE3}|Cosplabuilder.csproj|solutionrelative:helpers\\useraccess.cs||{A6C744A8-0E4A-4FC6-886A-064283054674}"
     },
@@ -47,10 +51,6 @@
       "RelativeMoniker": "D:0:0:{CB9E5D32-88F2-90B6-B4EC-00AEADB48AE3}|Cosplabuilder.csproj|solutionrelative:models\\errorviewmodel.cs||{A6C744A8-0E4A-4FC6-886A-064283054674}"
     },
     {
-      "AbsoluteMoniker": "D:0:0:{CB9E5D32-88F2-90B6-B4EC-00AEADB48AE3}|Cosplabuilder.csproj|b:\\darbai\\saitynai\\cosplabuilder\\views\\home\\index.cshtml||{40D31677-CBC0-4297-A9EF-89D907823A98}",
-      "RelativeMoniker": "D:0:0:{CB9E5D32-88F2-90B6-B4EC-00AEADB48AE3}|Cosplabuilder.csproj|solutionrelative:views\\home\\index.cshtml||{40D31677-CBC0-4297-A9EF-89D907823A98}"
-    },
-    {
       "AbsoluteMoniker": "D:0:0:{CB9E5D32-88F2-90B6-B4EC-00AEADB48AE3}|Cosplabuilder.csproj|b:\\darbai\\saitynai\\cosplabuilder\\cosplabuilder.csproj||{FA3CD31E-987B-443A-9B81-186104E8DAC1}|",
       "RelativeMoniker": "D:0:0:{CB9E5D32-88F2-90B6-B4EC-00AEADB48AE3}|Cosplabuilder.csproj|solutionrelative:cosplabuilder.csproj||{FA3CD31E-987B-443A-9B81-186104E8DAC1}|"
     }
@@ -72,14 +72,14 @@
               "RelativeDocumentMoniker": "Views\\Data\\Index.cshtml",
               "ToolTip": "B:\\Darbai\\saitynai\\Cosplabuilder\\Views\\Data\\Index.cshtml",
               "RelativeToolTip": "Views\\Data\\Index.cshtml",
-              "ViewState": "AgIAAFIEAAAAAAAAAAAcwGYEAAAsAAAAAAAAAA==",
+              "ViewState": "AgIAACsEAAAAAAAAAAAcwGYEAAAsAAAAAAAAAA==",
               "Icon": "ae27a6b0-e345-4288-96df-5eaf394ee369.000759|",
               "WhenOpened": "2026-11-10T16:08:23.173Z",
               "EditorCaption": ""
             },
             {
               "$type": "Document",
-              "DocumentIndex": 3,
+              "DocumentIndex": 4,
               "Title": "HomeController.cs",
               "DocumentMoniker": "B:\\Darbai\\saitynai\\Cosplabuilder\\Controllers\\HomeController.cs",
               "RelativeDocumentMoniker": "Controllers\\HomeController.cs",
@@ -91,7 +91,7 @@
             },
             {
               "$type": "Document",
-              "DocumentIndex": 10,
+              "DocumentIndex": 11,
               "Title": "ErrorViewModel.cs",
               "DocumentMoniker": "B:\\Darbai\\saitynai\\Cosplabuilder\\Models\\ErrorViewModel.cs",
               "RelativeDocumentMoniker": "Models\\ErrorViewModel.cs",
@@ -103,7 +103,7 @@
             },
             {
               "$type": "Document",
-              "DocumentIndex": 11,
+              "DocumentIndex": 1,
               "Title": "Index.cshtml",
               "DocumentMoniker": "B:\\Darbai\\saitynai\\Cosplabuilder\\Views\\Home\\Index.cshtml",
               "RelativeDocumentMoniker": "Views\\Home\\Index.cshtml",
@@ -111,11 +111,12 @@
               "RelativeToolTip": "Views\\Home\\Index.cshtml",
               "ViewState": "AgIAAAgAAAAAAAAAAAAqwG8AAAARAAAAAAAAAA==",
               "Icon": "ae27a6b0-e345-4288-96df-5eaf394ee369.000759|",
-              "WhenOpened": "2026-10-27T21:09:45.181Z"
+              "WhenOpened": "2026-10-27T21:09:45.181Z",
+              "EditorCaption": ""
             },
             {
               "$type": "Document",
-              "DocumentIndex": 8,
+              "DocumentIndex": 9,
               "Title": "ImageNameHasher.cs",
               "DocumentMoniker": "B:\\Darbai\\saitynai\\Cosplabuilder\\Helpers\\ImageNameHasher.cs",
               "RelativeDocumentMoniker": "Helpers\\ImageNameHasher.cs",
@@ -127,7 +128,7 @@
             },
             {
               "$type": "Document",
-              "DocumentIndex": 9,
+              "DocumentIndex": 10,
               "Title": "PasswordHasher.cs",
               "DocumentMoniker": "B:\\Darbai\\saitynai\\Cosplabuilder\\Helpers\\PasswordHasher.cs",
               "RelativeDocumentMoniker": "Helpers\\PasswordHasher.cs",
@@ -139,7 +140,7 @@
             },
             {
               "$type": "Document",
-              "DocumentIndex": 7,
+              "DocumentIndex": 8,
               "Title": "Program.cs",
               "DocumentMoniker": "B:\\Darbai\\saitynai\\Cosplabuilder\\Program.cs",
               "RelativeDocumentMoniker": "Program.cs",
@@ -151,7 +152,7 @@
             },
             {
               "$type": "Document",
-              "DocumentIndex": 1,
+              "DocumentIndex": 2,
               "Title": "UserAccess.cs",
               "DocumentMoniker": "B:\\Darbai\\saitynai\\Cosplabuilder\\Helpers\\UserAccess.cs",
               "RelativeDocumentMoniker": "Helpers\\UserAccess.cs",
@@ -163,7 +164,7 @@
             },
             {
               "$type": "Document",
-              "DocumentIndex": 6,
+              "DocumentIndex": 7,
               "Title": "RegisterController.cs",
               "DocumentMoniker": "B:\\Darbai\\saitynai\\Cosplabuilder\\Controllers\\RegisterController.cs",
               "RelativeDocumentMoniker": "Controllers\\RegisterController.cs",
@@ -175,7 +176,7 @@
             },
             {
               "$type": "Document",
-              "DocumentIndex": 4,
+              "DocumentIndex": 5,
               "Title": "LoginController.cs",
               "DocumentMoniker": "B:\\Darbai\\saitynai\\Cosplabuilder\\Controllers\\LoginController.cs",
               "RelativeDocumentMoniker": "Controllers\\LoginController.cs",
@@ -187,7 +188,7 @@
             },
             {
               "$type": "Document",
-              "DocumentIndex": 2,
+              "DocumentIndex": 3,
               "Title": "DataController.cs",
               "DocumentMoniker": "B:\\Darbai\\saitynai\\Cosplabuilder\\Controllers\\DataController.cs",
               "RelativeDocumentMoniker": "Controllers\\DataController.cs",
@@ -211,7 +212,7 @@
             },
             {
               "$type": "Document",
-              "DocumentIndex": 5,
+              "DocumentIndex": 6,
               "Title": "ProfileController.cs",
               "DocumentMoniker": "B:\\Darbai\\saitynai\\Cosplabuilder\\Controllers\\ProfileController.cs",
               "RelativeDocumentMoniker": "Controllers\\ProfileController.cs",

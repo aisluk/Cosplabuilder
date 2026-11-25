@@ -58,42 +58,84 @@
     <header class="cb-header">
         <div class="cb-nav-container">
             <a class="cb-brand" href="/">
-                <span class="cb-brand-accent">&#9876;</span> Cosplabuilder
+                <span class="cb-brand-accent">
+                    <svg class="cb-icon" aria-hidden="true"><use href="/icons/cb-icons.svg#icon-sword"></use></svg>
+                </span>
+                <span>Cosplabuilder</span>
             </a>
 
-            <ul class="cb-nav-links">
-                <li><a class="cb-nav-link" href="/">Home</a></li>
-                <li><a class="cb-nav-link" href="/projects">Projects</a></li>
-                @if (isAuth)
-                {
-                    <li><a class="cb-nav-link" href="/tools">Tools</a></li>
-                    <li><a class="cb-nav-link" href="/materials">Materials</a></li>
-                    <li><a class="cb-nav-link" href="/dashboard">Dashboard</a></li>
-                }
-                @if (isAdmin)
-                {
-                    <li><a class="cb-nav-link" href="/Privacy">REST API Spec</a></li>
-                }
-            </ul>
+            <button type="button" class="cb-hamburger" id="cb-layout-hamburger" aria-expanded="false" aria-label="Toggle navigation menu">
+                <span></span><span></span><span></span>
+            </button>
 
-            <div class="cb-auth-bar">
-                <span class="@roleClass">@role</span>
-                @if (isAuth)
-                {
-                    <a class="cb-btn cb-btn-outline cb-btn-sm" href="/profile">
-                        <img class="cb-avatar-sm" src="@(string.IsNullOrEmpty(navAvatarUrl) ? defaultAvatarSvg : navAvatarUrl)" alt="@username avatar" />
-                        <span>@username</span>
-                    </a>
-                    <form class="cb-inline-form" method="post" action="/logout">
-                        <button type="submit" class="cb-btn cb-btn-secondary cb-btn-sm">Sign Out</button>
-                    </form>
-                }
-                else
-                {
-                    <a class="cb-btn cb-btn-outline cb-btn-sm" href="/login">Sign In</a>
-                    <a class="cb-btn cb-btn-primary cb-btn-sm" href="/register">Register</a>
-                }
-            </div>
+            <nav class="cb-nav-drawer" id="cb-layout-drawer">
+                <ul class="cb-nav-links">
+                    <li>
+                        <a class="cb-nav-link" href="/">
+                            <svg class="cb-icon" aria-hidden="true"><use href="/icons/cb-icons.svg#icon-home"></use></svg>
+                            <span>Home</span>
+                        </a>
+                    </li>
+                    <li>
+                        <a class="cb-nav-link" href="/projects">
+                            <svg class="cb-icon" aria-hidden="true"><use href="/icons/cb-icons.svg#icon-folder"></use></svg>
+                            <span>Projects</span>
+                        </a>
+                    </li>
+                    @if (isAuth)
+                    {
+                        <li>
+                            <a class="cb-nav-link" href="/tools">
+                                <svg class="cb-icon" aria-hidden="true"><use href="/icons/cb-icons.svg#icon-wrench"></use></svg>
+                                <span>Tools</span>
+                            </a>
+                        </li>
+                        <li>
+                            <a class="cb-nav-link" href="/materials">
+                                <svg class="cb-icon" aria-hidden="true"><use href="/icons/cb-icons.svg#icon-layers"></use></svg>
+                                <span>Materials</span>
+                            </a>
+                        </li>
+                        <li>
+                            <a class="cb-nav-link" href="/dashboard">
+                                <svg class="cb-icon" aria-hidden="true"><use href="/icons/cb-icons.svg#icon-dashboard"></use></svg>
+                                <span>Dashboard</span>
+                            </a>
+                        </li>
+                    }
+                    @if (isAdmin)
+                    {
+                        <li>
+                            <a class="cb-nav-link" href="/api-console">
+                                <svg class="cb-icon" aria-hidden="true"><use href="/icons/cb-icons.svg#icon-terminal"></use></svg>
+                                <span>API Console</span>
+                            </a>
+                        </li>
+                    }
+                </ul>
+
+                <div class="cb-auth-bar">
+                    <span class="@roleClass">@role</span>
+                    @if (isAuth)
+                    {
+                        <a class="cb-btn cb-btn-outline cb-btn-sm" href="/dashboard">
+                            <img class="cb-avatar-sm" src="@(string.IsNullOrEmpty(navAvatarUrl) ? defaultAvatarSvg : navAvatarUrl)" alt="@username avatar" />
+                            <span>@username</span>
+                        </a>
+                        <form class="cb-inline-form" method="post" action="/logout">
+                            <button type="submit" class="cb-btn cb-btn-secondary cb-btn-sm">
+                                <svg class="cb-icon cb-icon-sm" aria-hidden="true"><use href="/icons/cb-icons.svg#icon-logout"></use></svg>
+                                <span>Sign Out</span>
+                            </button>
+                        </form>
+                    }
+                    else
+                    {
+                        <a class="cb-btn cb-btn-outline cb-btn-sm" href="/login">Sign In</a>
+                        <a class="cb-btn cb-btn-primary cb-btn-sm" href="/register">Register</a>
+                    }
+                </div>
+            </nav>
         </div>
     </header>
 
@@ -112,17 +154,22 @@
 
     <footer class="cb-footer">
         <div class="cb-footer-inner">
-            <div>&copy; 2026 Cosplabuilder &mdash; Cosplay Project &amp; Workshop Planner</div>
-            <div>
-                <a href="/">Home</a> &middot;
-                <a href="/projects">Projects</a>
+            <div class="cb-owner-chip">
+                <svg class="cb-icon" aria-hidden="true"><use href="/icons/cb-icons.svg#icon-sword"></use></svg>
+                <span>&copy; 2026 Cosplabuilder &mdash; Cosplay Project &amp; Workshop Planner</span>
+            </div>
+            <div class="cb-footer-links">
+                <a class="cb-footer-link" href="/">Home</a>
+                <a class="cb-footer-link" href="/projects">Projects</a>
                 @if (isAuth)
                 {
-                    <span>&middot; <a href="/tools">Tools</a> &middot; <a href="/materials">Materials</a> &middot; <a href="/dashboard">Dashboard</a></span>
+                    <a class="cb-footer-link" href="/tools">Tools</a>
+                    <a class="cb-footer-link" href="/materials">Materials</a>
+                    <a class="cb-footer-link" href="/dashboard">Dashboard</a>
                 }
                 @if (isAdmin)
                 {
-                    <span>&middot; <a href="/Privacy">REST API Spec</a></span>
+                    <a class="cb-footer-link" href="/api-console">API Console</a>
                 }
             </div>
         </div>

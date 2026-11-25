@@ -19,379 +19,28 @@ namespace Cosplabuilder.Controllers
             _emailService = emailService;
         }
 
-        // 1. MVC GUI VIEWS
+        // 1. SPA SHELL ROUTES (Vue 3 Client Application)
         [HttpGet("/projects")]
         [HttpGet("/Data")]
         [HttpGet("/Data/Index")]
-        public async Task<IActionResult> Index(
-            string? search = null,
-            string? status = null,
-            string? sortBy = null,
-            int page = 1,
-            int pageSize = 6)
-        {
-            if (page <= 0 || pageSize <= 0 || pageSize > 50)
-            {
-                return RedirectToAction("Error", "Home", new { code = 400, message = "Pagination parameters page and pageSize must be positive integers." });
-            }
-
-            var vm = await CreateBaseExplorerViewModelAsync("Projects");
-            vm.SearchQuery = search;
-            vm.FilterStatus = status;
-            vm.SortBy = sortBy;
-            vm.CurrentPage = page;
-            vm.PageSize = pageSize;
-
-            int? currentUserId = UserAccess.GetUserId(User);
-            bool isAdmin = UserAccess.IsAdmin(User);
-
-            var query = _db.Projects
-                .Include(p => p.CoverImage)
-                .Include(p => p.Owner)
-                    .ThenInclude(u => u!.AvatarImage)
-                .Include(p => p.Parts)
-                .AsQueryable();
-
-            if (!isAdmin)
-            {
-                if (currentUserId.HasValue)
-                {
-                    query = query.Where(p => p.IsPublic || p.UserId == currentUserId.Value);
-                }
-                else
-                {
-                    query = query.Where(p => p.IsPublic);
-                }
-            }
-
-            if (!string.IsNullOrWhiteSpace(search))
-            {
-                string term = search.Trim();
-                query = query.Where(p =>
-                    p.Name.Contains(term) ||
-                    (p.Fandom != null && p.Fandom.Contains(term)) ||
-                    (p.Character != null && p.Character.Contains(term)) ||
-                    (p.Description != null && p.Description.Contains(term)));
-            }
-
-            if (!string.IsNullOrWhiteSpace(status))
-            {
-                query = query.Where(p => p.Status == status);
-            }
-
-            query = sortBy switch
-            {
-                "progress_desc" => query.OrderByDescending(p => p.Progress),
-                "budget_desc" => query.OrderByDescending(p => p.Budget),
-                "name_asc" => query.OrderBy(p => p.Name),
-                _ => query.OrderByDescending(p => p.CreationDate).ThenByDescending(p => p.Id)
-            };
-
-            vm.TotalItems = await query.CountAsync();
-            vm.Projects = await query
-                .Skip((page - 1) * pageSize)
-                .Take(pageSize)
-                .ToListAsync();
-
-            return View("Index", vm);
-        }
+        public IActionResult Index() => View("~/Views/Home/Index.cshtml");
 
         [HttpGet("/projects/{projectId:int}")]
         [HttpGet("/projects/{projectId:int}/parts")]
-        public async Task<IActionResult> ProjectDetails(
-            int projectId,
-            string? search = null,
-            string? type = null,
-            int page = 1,
-            int pageSize = 6)
-        {
-            if (projectId <= 0 || page <= 0 || pageSize <= 0)
-            {
-                return RedirectToAction("Error", "Home", new { code = 400, message = "Invalid project ID or pagination parameters." });
-            }
-
-            var project = await _db.Projects
-                .Include(p => p.CoverImage)
-                .Include(p => p.Owner)
-                    .ThenInclude(u => u!.AvatarImage)
-                .Include(p => p.References)
-                    .ThenInclude(r => r.Images)
-                .FirstOrDefaultAsync(p => p.Id == projectId);
-
-            if (project == null)
-            {
-                return RedirectToAction("Error", "Home", new { code = 404, message = $"Project #{projectId} was not found." });
-            }
-
-            if (!UserAccess.CanViewProject(User, project))
-            {
-                if (!UserAccess.IsAuthenticated(User))
-                    return RedirectToAction("Index", "Login");
-
-                return RedirectToAction("Error", "Home", new { code = 403, message = "This project is private." });
-            }
-
-            var vm = await CreateBaseExplorerViewModelAsync("ProjectDetail");
-            vm.CurrentProject = project;
-            vm.References = project.References.OrderBy(r => r.Id).ToList();
-            vm.SearchQuery = search;
-            vm.FilterType = type;
-            vm.CurrentPage = page;
-            vm.PageSize = pageSize;
-
-            var partsQuery = _db.Parts
-                .Include(pt => pt.PartImage)
-                .Include(pt => pt.Tasks)
-                .Include(pt => pt.MaterialUses)
-                    .ThenInclude(mu => mu.Material)
-                        .ThenInclude(m => m!.MaterialImage)
-                .Where(pt => pt.ProjectId == projectId)
-                .AsQueryable();
-
-            if (!string.IsNullOrWhiteSpace(search))
-            {
-                string term = search.Trim();
-                partsQuery = partsQuery.Where(pt => pt.Name.Contains(term) || (pt.Description != null && pt.Description.Contains(term)));
-            }
-
-            if (!string.IsNullOrWhiteSpace(type))
-            {
-                partsQuery = partsQuery.Where(pt => pt.Type == type);
-            }
-
-            vm.TotalItems = await partsQuery.CountAsync();
-            vm.Parts = await partsQuery
-                .OrderByDescending(pt => pt.Progress)
-                .ThenBy(pt => pt.Id)
-                .Skip((page - 1) * pageSize)
-                .Take(pageSize)
-                .ToListAsync();
-
-            int? currentUserId = UserAccess.GetUserId(User);
-            if (currentUserId.HasValue)
-            {
-                var ownedMatIds = await _emailService.GetOwnedMaterialIdsAsync(_db, currentUserId.Value);
-                vm.Materials = await _db.Materials
-                    .Include(m => m.MaterialImage)
-                    .Where(m => ownedMatIds.Contains(m.Id))
-                    .OrderBy(m => m.Name)
-                    .ToListAsync();
-            }
-
-            return View("Index", vm);
-        }
+        public IActionResult ProjectDetails(int projectId) => View("~/Views/Home/Index.cshtml");
 
         [HttpGet("/projects/{projectId:int}/parts/{partId:int}/tasks")]
         [HttpGet("/projects/{projectId:int}/parts/{partId:int}")]
-        public async Task<IActionResult> PartTasks(
-            int projectId,
-            int partId,
-            string? search = null,
-            string? type = null,
-            string? status = null,
-            int page = 1,
-            int pageSize = 8)
-        {
-            if (projectId <= 0 || partId <= 0 || page <= 0 || pageSize <= 0)
-            {
-                return RedirectToAction("Error", "Home", new { code = 400, message = "Invalid IDs or pagination parameters." });
-            }
+        public IActionResult PartTasks(int projectId, int partId) => View("~/Views/Home/Index.cshtml");
 
-            var project = await _db.Projects
-                .Include(p => p.CoverImage)
-                .Include(p => p.Owner)
-                    .ThenInclude(u => u!.AvatarImage)
-                .FirstOrDefaultAsync(p => p.Id == projectId);
-
-            if (project == null)
-            {
-                return RedirectToAction("Error", "Home", new { code = 404, message = $"Project #{projectId} was not found." });
-            }
-
-            if (!UserAccess.CanViewProject(User, project))
-            {
-                if (!UserAccess.IsAuthenticated(User))
-                    return RedirectToAction("Index", "Login");
-
-                return RedirectToAction("Error", "Home", new { code = 403, message = "This project is private." });
-            }
-
-            var part = await _db.Parts
-                .Include(pt => pt.PartImage)
-                .Include(pt => pt.MaterialUses)
-                    .ThenInclude(mu => mu.Material)
-                        .ThenInclude(m => m!.MaterialImage)
-                .FirstOrDefaultAsync(pt => pt.Id == partId && pt.ProjectId == projectId);
-
-            if (part == null)
-            {
-                return RedirectToAction("Error", "Home", new { code = 404, message = $"Part #{partId} does not exist inside Project #{projectId}." });
-            }
-
-            var vm = await CreateBaseExplorerViewModelAsync("PartTasks");
-            vm.CurrentProject = project;
-            vm.CurrentPart = part;
-            vm.SearchQuery = search;
-            vm.FilterType = type;
-            vm.FilterStatus = status;
-            vm.CurrentPage = page;
-            vm.PageSize = pageSize;
-
-            var tasksQuery = _db.Tasks
-                .Where(t => t.PartId == partId)
-                .AsQueryable();
-
-            if (!string.IsNullOrWhiteSpace(search))
-            {
-                string term = search.Trim();
-                tasksQuery = tasksQuery.Where(t => t.Name.Contains(term) || (t.Description != null && t.Description.Contains(term)));
-            }
-
-            if (!string.IsNullOrWhiteSpace(type))
-            {
-                tasksQuery = tasksQuery.Where(t => t.Type == type);
-            }
-
-            if (string.Equals(status, "completed", StringComparison.OrdinalIgnoreCase))
-            {
-                tasksQuery = tasksQuery.Where(t => t.CompletionDate != null);
-            }
-            else if (string.Equals(status, "pending", StringComparison.OrdinalIgnoreCase))
-            {
-                tasksQuery = tasksQuery.Where(t => t.CompletionDate == null);
-            }
-
-            vm.TotalItems = await tasksQuery.CountAsync();
-            vm.Tasks = await tasksQuery
-                .OrderBy(t => t.CompletionDate.HasValue ? 1 : 0)
-                .ThenBy(t => t.CompletionDate.HasValue ? string.Empty : t.Type)
-                .ThenByDescending(t => t.CompletionDate)
-                .ThenByDescending(t => t.Id)
-                .Skip((page - 1) * pageSize)
-                .Take(pageSize)
-                .ToListAsync();
-
-            int? currentUserId = UserAccess.GetUserId(User);
-            if (currentUserId.HasValue)
-            {
-                var ownedMatIds = await _emailService.GetOwnedMaterialIdsAsync(_db, currentUserId.Value);
-                vm.Materials = await _db.Materials
-                    .Include(m => m.MaterialImage)
-                    .Where(m => ownedMatIds.Contains(m.Id))
-                    .OrderBy(m => m.Name)
-                    .ToListAsync();
-            }
-
-            return View("Index", vm);
-        }
-
-        /// <summary>
-        /// Dedicated Tools Page (/tools)
-        /// </summary>
         [HttpGet("/tools")]
         [HttpGet("/workshop")]
         [HttpGet("/workshop/tools")]
-        public async Task<IActionResult> Tools(string? search = null, string? type = null, int page = 1, int pageSize = 6)
-        {
-            int? currentUserId = UserAccess.GetUserId(User);
-            if (!currentUserId.HasValue)
-            {
-                return RedirectToAction("Index", "Login");
-            }
+        public IActionResult Tools() => View("~/Views/Home/Index.cshtml");
 
-            if (page <= 0 || pageSize <= 0 || pageSize > 50)
-            {
-                return RedirectToAction("Error", "Home", new { code = 400, message = "Invalid pagination parameters." });
-            }
-
-            var vm = await CreateBaseExplorerViewModelAsync("Tools");
-            vm.SearchQuery = search;
-            vm.FilterType = type;
-            vm.CurrentPage = page;
-            vm.PageSize = pageSize;
-
-            var toolsQuery = _db.Tools
-                .Include(t => t.ToolImage)
-                .Include(t => t.Owner)
-                    .ThenInclude(u => u!.AvatarImage)
-                .Where(t => t.UserId == currentUserId.Value)
-                .AsQueryable();
-
-            if (!string.IsNullOrWhiteSpace(search))
-            {
-                string term = search.Trim();
-                toolsQuery = toolsQuery.Where(t => t.Name.Contains(term) || (t.Description != null && t.Description.Contains(term)));
-            }
-
-            if (!string.IsNullOrWhiteSpace(type))
-            {
-                toolsQuery = toolsQuery.Where(t => t.ToolType == type);
-            }
-
-            vm.TotalItems = await toolsQuery.CountAsync();
-            vm.Tools = await toolsQuery
-                .OrderByDescending(t => t.Id)
-                .Skip((page - 1) * pageSize)
-                .Take(pageSize)
-                .ToListAsync();
-
-            return View("Index", vm);
-        }
-
-        /// <summary>
-        /// Dedicated Materials Page (/materials)
-        /// </summary>
         [HttpGet("/materials")]
         [HttpGet("/workshop/materials")]
-        public async Task<IActionResult> Materials(string? search = null, string? type = null, int page = 1, int pageSize = 6)
-        {
-            int? currentUserId = UserAccess.GetUserId(User);
-            if (!currentUserId.HasValue)
-            {
-                return RedirectToAction("Index", "Login");
-            }
-
-            if (page <= 0 || pageSize <= 0 || pageSize > 50)
-            {
-                return RedirectToAction("Error", "Home", new { code = 400, message = "Invalid pagination parameters." });
-            }
-
-            var vm = await CreateBaseExplorerViewModelAsync("Materials");
-            vm.SearchQuery = search;
-            vm.FilterType = type;
-            vm.CurrentPage = page;
-            vm.PageSize = pageSize;
-
-            var ownedMatIds = await _emailService.GetOwnedMaterialIdsAsync(_db, currentUserId.Value);
-
-            var materialsQuery = _db.Materials
-                .Include(m => m.MaterialImage)
-                .Where(m => ownedMatIds.Contains(m.Id))
-                .AsQueryable();
-
-            if (!string.IsNullOrWhiteSpace(search))
-            {
-                string term = search.Trim();
-                materialsQuery = materialsQuery.Where(m =>
-                    m.Name.Contains(term) ||
-                    (m.Description != null && m.Description.Contains(term)) ||
-                    (m.Source != null && m.Source.Contains(term)));
-            }
-
-            if (!string.IsNullOrWhiteSpace(type))
-            {
-                materialsQuery = materialsQuery.Where(m => m.MaterialType == type);
-            }
-
-            vm.TotalItems = await materialsQuery.CountAsync();
-            vm.Materials = await materialsQuery
-                .OrderByDescending(m => m.Id)
-                .Skip((page - 1) * pageSize)
-                .Take(pageSize)
-                .ToListAsync();
-
-            return View("Index", vm);
-        }
+        public IActionResult Materials() => View("~/Views/Home/Index.cshtml");
         
         // 2. MVC FORM POST ACTIONS
         [HttpPost("/projects/form")]
@@ -999,6 +648,7 @@ namespace Cosplabuilder.Controllers
             [FromQuery] string? search = null,
             [FromQuery] string? status = null,
             [FromQuery] string? fandom = null,
+            [FromQuery] string? sortBy = null,
             [FromQuery] int? userId = null,
             [FromQuery] int page = 1,
             [FromQuery] int pageSize = 6)
@@ -1019,6 +669,7 @@ namespace Cosplabuilder.Controllers
             var query = _db.Projects
                 .Include(p => p.CoverImage)
                 .Include(p => p.Owner)
+                    .ThenInclude(u => u!.AvatarImage)
                 .Include(p => p.Parts)
                 .AsQueryable();
 
@@ -1055,10 +706,16 @@ namespace Cosplabuilder.Controllers
                 query = query.Where(p => p.UserId == userId.Value);
             }
 
+            IQueryable<Project> orderedQuery = sortBy switch
+            {
+                "progress_desc" => query.OrderByDescending(p => p.Progress).ThenByDescending(p => p.Id),
+                "budget_desc" => query.OrderByDescending(p => p.Budget).ThenByDescending(p => p.Id),
+                "name_asc" => query.OrderBy(p => p.Name).ThenByDescending(p => p.Id),
+                _ => query.OrderByDescending(p => p.CreationDate).ThenByDescending(p => p.Id)
+            };
+
             int totalItems = await query.CountAsync();
-            var items = await query
-                .OrderByDescending(p => p.CreationDate)
-                .ThenByDescending(p => p.Id)
+            var items = await orderedQuery
                 .Skip((page - 1) * pageSize)
                 .Take(pageSize)
                 .Select(p => new
@@ -1074,8 +731,10 @@ namespace Cosplabuilder.Controllers
                     budget = p.Budget,
                     status = p.Status,
                     isPublic = p.IsPublic,
+                    imageId = p.ImageId,
                     userId = p.UserId,
                     ownerUsername = p.Owner != null ? p.Owner.Username : null,
+                    ownerAvatarUrl = p.Owner != null && p.Owner.AvatarImage != null ? p.Owner.AvatarImage.FilePath : null,
                     partsCount = p.Parts.Count,
                     hypermedia = new
                     {
@@ -1094,7 +753,7 @@ namespace Cosplabuilder.Controllers
                 pageSize,
                 totalItems,
                 totalPages = Math.Max(1, (int)Math.Ceiling((double)totalItems / pageSize)),
-                filters = new { search, status, fandom, userId },
+                filters = new { search, status, fandom, sortBy, userId },
                 items
             };
 
@@ -1119,6 +778,7 @@ namespace Cosplabuilder.Controllers
             var p = await _db.Projects
                 .Include(x => x.CoverImage)
                 .Include(x => x.Owner)
+                    .ThenInclude(u => u!.AvatarImage)
                 .Include(x => x.Parts)
                 .Include(x => x.References)
                     .ThenInclude(r => r.Images)
@@ -1150,8 +810,11 @@ namespace Cosplabuilder.Controllers
                 budget = p.Budget,
                 status = p.Status,
                 isPublic = p.IsPublic,
+                imageId = p.ImageId,
                 userId = p.UserId,
                 ownerUsername = p.Owner?.Username,
+                ownerAvatarUrl = ImageNameHasher.ResolveImageUrl(p.Owner?.AvatarImage?.FilePath),
+                partsCount = p.Parts.Count,
                 references = p.References.Select(r => new
                 {
                     r.Id,
@@ -1387,6 +1050,8 @@ namespace Cosplabuilder.Controllers
                 .Include(pt => pt.PartImage)
                 .Include(pt => pt.Project)
                 .Include(pt => pt.Tasks)
+                .Include(pt => pt.MaterialUses)
+                    .ThenInclude(mu => mu.Material)
                 .AsQueryable();
 
             if (!isAdmin)
@@ -1428,7 +1093,16 @@ namespace Cosplabuilder.Controllers
                     time = pt.Time,
                     progress = pt.Progress,
                     type = pt.Type,
+                    imageId = pt.ImageId,
                     tasksCount = pt.Tasks.Count,
+                    materials = pt.MaterialUses
+                        .Where(m => m.Material != null)
+                        .Select(m => new
+                        {
+                            id = m.Material!.Id,
+                            name = m.Material.Name,
+                            materialType = m.Material.MaterialType
+                        }),
                     hypermedia = new
                     {
                         imageUrl = pt.PartImage != null ? pt.PartImage.FilePath : null,
@@ -1568,6 +1242,11 @@ namespace Cosplabuilder.Controllers
             _db.Parts.Add(part);
             await _db.SaveChangesAsync();
 
+            if (dto.LinkedMaterialIds != null)
+            {
+                await SyncPartMaterialsAsync(part.Id, dto.LinkedMaterialIds);
+            }
+
             return Created($"/api/projects/{targetProjectId}/parts/{part.Id}", new
             {
                 status = 201,
@@ -1635,6 +1314,12 @@ namespace Cosplabuilder.Controllers
             if (dto.ImageId.HasValue) part.ImageId = dto.ImageId;
 
             await _db.SaveChangesAsync();
+
+            if (dto.LinkedMaterialIds != null)
+            {
+                await SyncPartMaterialsAsync(part.Id, dto.LinkedMaterialIds);
+            }
+
             return Ok(new { status = 200, message = "Part updated.", id = part.Id, name = part.Name, progress = part.Progress });
         }
 
@@ -2215,13 +1900,167 @@ namespace Cosplabuilder.Controllers
         }
 
         [HttpGet("/api/tools")]
-        public async Task<IActionResult> ApiGetTools()
+        public async Task<IActionResult> ApiGetTools(
+            [FromQuery] string? search = null,
+            [FromQuery] string? type = null)
         {
             int? currentUserId = UserAccess.GetUserId(User);
             if (!currentUserId.HasValue)
-                return Unauthorized(new { status = 401, error = "Unauthorized" });
-            var items = await _db.Tools.Include(t => t.ToolImage).Where(t => t.UserId == currentUserId.Value).ToListAsync();
+                return Unauthorized(new { status = 401, error = "Unauthorized", message = "Authentication required." });
+
+            var query = _db.Tools
+                .Include(t => t.ToolImage)
+                .Where(t => UserAccess.IsAdmin(User) || t.UserId == currentUserId.Value)
+                .AsQueryable();
+
+            if (!string.IsNullOrWhiteSpace(search))
+            {
+                string term = search.Trim();
+                query = query.Where(t => t.Name.Contains(term) || (t.Description != null && t.Description.Contains(term)));
+            }
+
+            if (!string.IsNullOrWhiteSpace(type))
+            {
+                query = query.Where(t => t.ToolType == type);
+            }
+
+            var items = await query
+                .OrderByDescending(t => t.Id)
+                .Select(t => new
+                {
+                    id = t.Id,
+                    name = t.Name,
+                    description = t.Description,
+                    price = t.Price,
+                    toolType = t.ToolType,
+                    imageId = t.ImageId,
+                    userId = t.UserId,
+                    imageUrl = t.ToolImage != null ? t.ToolImage.FilePath : null,
+                    imageAlt = t.ToolImage != null ? t.ToolImage.AltText : null
+                })
+                .ToListAsync();
+
             return Ok(items);
+        }
+
+        [HttpGet("/api/tools/{toolId:int}")]
+        public async Task<IActionResult> ApiGetToolById(int toolId)
+        {
+            if (!UserAccess.IsAuthenticated(User))
+                return Unauthorized(new { status = 401, error = "Unauthorized", message = "Authentication required." });
+
+            if (toolId <= 0)
+                return BadRequest(new { status = 400, error = "Bad Request", message = "Invalid toolId." });
+
+            var tool = await _db.Tools.Include(t => t.ToolImage).FirstOrDefaultAsync(t => t.Id == toolId);
+            if (tool == null)
+                return NotFound(new { status = 404, error = "Not Found", message = $"Tool #{toolId} not found." });
+
+            if (!UserAccess.CanManageResource(User, tool.UserId))
+                return StatusCode(StatusCodes.Status403Forbidden, new { status = 403, error = "Forbidden", message = "You can only view your own tools." });
+
+            return Ok(new
+            {
+                id = tool.Id,
+                name = tool.Name,
+                description = tool.Description,
+                price = tool.Price,
+                toolType = tool.ToolType,
+                imageId = tool.ImageId,
+                userId = tool.UserId,
+                imageUrl = tool.ToolImage?.FilePath,
+                imageAlt = tool.ToolImage?.AltText
+            });
+        }
+
+        [HttpPost("/api/tools")]
+        public async Task<IActionResult> ApiCreateTool([FromBody] ToolInputDto? dto)
+        {
+            int? currentUserId = UserAccess.GetUserId(User);
+            if (!currentUserId.HasValue)
+                return Unauthorized(new { status = 401, error = "Unauthorized", message = "Authentication required." });
+
+            if (dto == null)
+                return BadRequest(new { status = 400, error = "Bad Request", message = "Request body is required." });
+
+            if (string.IsNullOrWhiteSpace(dto.Name) || dto.Name.Length > 127 || dto.Price < 0)
+                return UnprocessableEntity(new { status = 422, error = "Unprocessable Entity", message = "Tool Name is required (max 127 chars) and Price must be >= 0." });
+
+            string toolType = string.IsNullOrWhiteSpace(dto.ToolType) ? "Other" : dto.ToolType.Trim();
+            if (!await _db.ToolTypes.AnyAsync(tt => tt.Name == toolType))
+                return UnprocessableEntity(new { status = 422, error = "Unprocessable Entity", message = $"ToolType '{toolType}' does not exist in lookup table." });
+
+            var tool = new Tool
+            {
+                Name = dto.Name.Trim(),
+                Description = dto.Description?.Trim(),
+                Price = dto.Price,
+                ToolType = toolType,
+                ImageId = dto.ImageId,
+                UserId = currentUserId.Value
+            };
+
+            _db.Tools.Add(tool);
+            await _db.SaveChangesAsync();
+
+            var img = tool.ImageId.HasValue ? await _db.Images.AsNoTracking().FirstOrDefaultAsync(i => i.Id == tool.ImageId.Value) : null;
+            return Created($"/api/tools/{tool.Id}", new
+            {
+                status = 201,
+                id = tool.Id,
+                name = tool.Name,
+                description = tool.Description,
+                price = tool.Price,
+                toolType = tool.ToolType,
+                imageId = tool.ImageId,
+                userId = tool.UserId,
+                imageUrl = img?.FilePath
+            });
+        }
+
+        [HttpPut("/api/tools/{toolId:int}")]
+        public async Task<IActionResult> ApiUpdateTool(int toolId, [FromBody] ToolInputDto? dto)
+        {
+            if (!UserAccess.IsAuthenticated(User))
+                return Unauthorized(new { status = 401, error = "Unauthorized", message = "Authentication required." });
+
+            if (toolId <= 0 || dto == null)
+                return BadRequest(new { status = 400, error = "Bad Request", message = "Valid toolId and JSON body are required." });
+
+            var tool = await _db.Tools.Include(t => t.ToolImage).FirstOrDefaultAsync(t => t.Id == toolId);
+            if (tool == null)
+                return NotFound(new { status = 404, error = "Not Found", message = $"Tool #{toolId} not found." });
+
+            if (!UserAccess.CanManageResource(User, tool.UserId))
+                return StatusCode(StatusCodes.Status403Forbidden, new { status = 403, error = "Forbidden", message = "You can only update your own tools." });
+
+            if (string.IsNullOrWhiteSpace(dto.Name) || dto.Name.Length > 127 || dto.Price < 0)
+                return UnprocessableEntity(new { status = 422, error = "Unprocessable Entity", message = "Tool Name is required and Price must be >= 0." });
+
+            if (!string.IsNullOrWhiteSpace(dto.ToolType))
+            {
+                string trimmedType = dto.ToolType.Trim();
+                if (!await _db.ToolTypes.AnyAsync(tt => tt.Name == trimmedType))
+                    return UnprocessableEntity(new { status = 422, error = "Unprocessable Entity", message = $"Unknown ToolType '{trimmedType}'." });
+                tool.ToolType = trimmedType;
+            }
+
+            tool.Name = dto.Name.Trim();
+            tool.Description = dto.Description?.Trim();
+            tool.Price = dto.Price;
+            if (dto.ImageId.HasValue) tool.ImageId = dto.ImageId;
+
+            await _db.SaveChangesAsync();
+            return Ok(new
+            {
+                status = 200,
+                message = "Tool updated.",
+                id = tool.Id,
+                name = tool.Name,
+                toolType = tool.ToolType,
+                price = tool.Price,
+                imageId = tool.ImageId
+            });
         }
 
         [HttpDelete("/api/tools/{toolId:int}")]
@@ -2238,14 +2077,188 @@ namespace Cosplabuilder.Controllers
         }
 
         [HttpGet("/api/materials")]
-        public async Task<IActionResult> ApiGetMaterials()
+        public async Task<IActionResult> ApiGetMaterials(
+            [FromQuery] string? search = null,
+            [FromQuery] string? type = null)
         {
             int? currentUserId = UserAccess.GetUserId(User);
             if (!currentUserId.HasValue)
-                return Unauthorized(new { status = 401, error = "Unauthorized" });
-            var ownedMatIds = await _emailService.GetOwnedMaterialIdsAsync(_db, currentUserId.Value);
-            var items = await _db.Materials.Include(m => m.MaterialImage).Where(m => ownedMatIds.Contains(m.Id)).ToListAsync();
+                return Unauthorized(new { status = 401, error = "Unauthorized", message = "Authentication required." });
+
+            var query = _db.Materials.Include(m => m.MaterialImage).AsQueryable();
+            if (!UserAccess.IsAdmin(User))
+            {
+                var ownedMatIds = await _emailService.GetOwnedMaterialIdsAsync(_db, currentUserId.Value);
+                query = query.Where(m => ownedMatIds.Contains(m.Id));
+            }
+
+            if (!string.IsNullOrWhiteSpace(search))
+            {
+                string term = search.Trim();
+                query = query.Where(m =>
+                    m.Name.Contains(term) ||
+                    (m.Description != null && m.Description.Contains(term)) ||
+                    (m.Source != null && m.Source.Contains(term)));
+            }
+
+            if (!string.IsNullOrWhiteSpace(type))
+            {
+                query = query.Where(m => m.MaterialType == type);
+            }
+
+            var items = await query
+                .OrderByDescending(m => m.Id)
+                .Select(m => new
+                {
+                    id = m.Id,
+                    name = m.Name,
+                    description = m.Description,
+                    price = m.Price,
+                    amount = m.Amount,
+                    source = m.Source,
+                    buyDate = m.BuyDate.HasValue ? m.BuyDate.Value.ToString("yyyy-MM-dd") : null,
+                    materialType = m.MaterialType,
+                    imageId = m.ImageId,
+                    imageUrl = m.MaterialImage != null ? m.MaterialImage.FilePath : null,
+                    imageAlt = m.MaterialImage != null ? m.MaterialImage.AltText : null
+                })
+                .ToListAsync();
+
             return Ok(items);
+        }
+
+        [HttpGet("/api/materials/{materialId:int}")]
+        public async Task<IActionResult> ApiGetMaterialById(int materialId)
+        {
+            int? currentUserId = UserAccess.GetUserId(User);
+            if (!currentUserId.HasValue)
+                return Unauthorized(new { status = 401, error = "Unauthorized", message = "Authentication required." });
+
+            if (materialId <= 0)
+                return BadRequest(new { status = 400, error = "Bad Request", message = "Invalid materialId." });
+
+            var mat = await _db.Materials.Include(m => m.MaterialImage).FirstOrDefaultAsync(m => m.Id == materialId);
+            if (mat == null)
+                return NotFound(new { status = 404, error = "Not Found", message = $"Material #{materialId} not found." });
+
+            var ownedMatIds = await _emailService.GetOwnedMaterialIdsAsync(_db, currentUserId.Value);
+            if (!UserAccess.IsAdmin(User) && !ownedMatIds.Contains(mat.Id))
+                return StatusCode(StatusCodes.Status403Forbidden, new { status = 403, error = "Forbidden", message = "You can only view your own materials." });
+
+            return Ok(new
+            {
+                id = mat.Id,
+                name = mat.Name,
+                description = mat.Description,
+                price = mat.Price,
+                amount = mat.Amount,
+                source = mat.Source,
+                buyDate = mat.BuyDate?.ToString("yyyy-MM-dd"),
+                materialType = mat.MaterialType,
+                imageId = mat.ImageId,
+                imageUrl = mat.MaterialImage?.FilePath,
+                imageAlt = mat.MaterialImage?.AltText
+            });
+        }
+
+        [HttpPost("/api/materials")]
+        public async Task<IActionResult> ApiCreateMaterial([FromBody] MaterialInputDto? dto)
+        {
+            int? currentUserId = UserAccess.GetUserId(User);
+            if (!currentUserId.HasValue)
+                return Unauthorized(new { status = 401, error = "Unauthorized", message = "Authentication required." });
+
+            if (dto == null)
+                return BadRequest(new { status = 400, error = "Bad Request", message = "Request body is required." });
+
+            if (string.IsNullOrWhiteSpace(dto.Name) || dto.Name.Length > 127 || dto.Price < 0 || dto.Amount < 0)
+                return UnprocessableEntity(new { status = 422, error = "Unprocessable Entity", message = "Material Name is required and Price/Amount must be >= 0." });
+
+            string materialType = string.IsNullOrWhiteSpace(dto.MaterialType) ? "Other" : dto.MaterialType.Trim();
+            if (!await _db.MaterialTypes.AnyAsync(mt => mt.Name == materialType))
+                return UnprocessableEntity(new { status = 422, error = "Unprocessable Entity", message = $"MaterialType '{materialType}' does not exist in lookup table." });
+
+            var mat = new Material
+            {
+                Name = dto.Name.Trim(),
+                Description = dto.Description?.Trim(),
+                Price = dto.Price,
+                Amount = dto.Amount,
+                Source = dto.Source?.Trim(),
+                BuyDate = dto.BuyDate?.Date ?? DateTime.UtcNow.Date,
+                MaterialType = materialType,
+                ImageId = dto.ImageId
+            };
+
+            _db.Materials.Add(mat);
+            await _db.SaveChangesAsync();
+            _emailService.SetMaterialOwner(mat.Id, currentUserId.Value);
+
+            var img = mat.ImageId.HasValue ? await _db.Images.AsNoTracking().FirstOrDefaultAsync(i => i.Id == mat.ImageId.Value) : null;
+            return Created($"/api/materials/{mat.Id}", new
+            {
+                status = 201,
+                id = mat.Id,
+                name = mat.Name,
+                description = mat.Description,
+                price = mat.Price,
+                amount = mat.Amount,
+                source = mat.Source,
+                buyDate = mat.BuyDate?.ToString("yyyy-MM-dd"),
+                materialType = mat.MaterialType,
+                imageId = mat.ImageId,
+                imageUrl = img?.FilePath
+            });
+        }
+
+        [HttpPut("/api/materials/{materialId:int}")]
+        public async Task<IActionResult> ApiUpdateMaterial(int materialId, [FromBody] MaterialInputDto? dto)
+        {
+            int? currentUserId = UserAccess.GetUserId(User);
+            if (!currentUserId.HasValue)
+                return Unauthorized(new { status = 401, error = "Unauthorized", message = "Authentication required." });
+
+            if (materialId <= 0 || dto == null)
+                return BadRequest(new { status = 400, error = "Bad Request", message = "Valid materialId and JSON body are required." });
+
+            var mat = await _db.Materials.FirstOrDefaultAsync(m => m.Id == materialId);
+            if (mat == null)
+                return NotFound(new { status = 404, error = "Not Found", message = $"Material #{materialId} not found." });
+
+            var ownedMatIds = await _emailService.GetOwnedMaterialIdsAsync(_db, currentUserId.Value);
+            if (!UserAccess.IsAdmin(User) && !ownedMatIds.Contains(mat.Id))
+                return StatusCode(StatusCodes.Status403Forbidden, new { status = 403, error = "Forbidden", message = "You can only update your own materials." });
+
+            if (string.IsNullOrWhiteSpace(dto.Name) || dto.Name.Length > 127 || dto.Price < 0 || dto.Amount < 0)
+                return UnprocessableEntity(new { status = 422, error = "Unprocessable Entity", message = "Material Name is required and Price/Amount must be >= 0." });
+
+            if (!string.IsNullOrWhiteSpace(dto.MaterialType))
+            {
+                string trimmedType = dto.MaterialType.Trim();
+                if (!await _db.MaterialTypes.AnyAsync(mt => mt.Name == trimmedType))
+                    return UnprocessableEntity(new { status = 422, error = "Unprocessable Entity", message = $"Unknown MaterialType '{trimmedType}'." });
+                mat.MaterialType = trimmedType;
+            }
+
+            mat.Name = dto.Name.Trim();
+            mat.Description = dto.Description?.Trim();
+            mat.Price = dto.Price;
+            mat.Amount = dto.Amount;
+            mat.Source = dto.Source?.Trim();
+            if (dto.BuyDate.HasValue) mat.BuyDate = dto.BuyDate.Value.Date;
+            if (dto.ImageId.HasValue) mat.ImageId = dto.ImageId;
+
+            await _db.SaveChangesAsync();
+            return Ok(new
+            {
+                status = 200,
+                message = "Material updated.",
+                id = mat.Id,
+                name = mat.Name,
+                materialType = mat.MaterialType,
+                price = mat.Price,
+                amount = mat.Amount
+            });
         }
 
         [HttpDelete("/api/materials/{materialId:int}")]
@@ -2267,6 +2280,61 @@ namespace Cosplabuilder.Controllers
             return NoContent();
         }
 
+        [HttpPost("/api/projects/{projectId:int}/references")]
+        public async Task<IActionResult> ApiCreateReference(int projectId, [FromBody] ReferenceInputDto? dto)
+        {
+            if (!UserAccess.IsAuthenticated(User))
+                return Unauthorized(new { status = 401, error = "Unauthorized", message = "Authentication required." });
+
+            if (projectId <= 0 || dto == null)
+                return BadRequest(new { status = 400, error = "Bad Request", message = "Valid projectId and JSON body are required." });
+
+            var project = await _db.Projects.FirstOrDefaultAsync(p => p.Id == projectId);
+            if (project == null)
+                return NotFound(new { status = 404, error = "Not Found", message = $"Project #{projectId} not found." });
+
+            if (!UserAccess.CanManageResource(User, project.UserId))
+                return StatusCode(StatusCodes.Status403Forbidden, new { status = 403, error = "Forbidden", message = "You cannot add references to another member's project." });
+
+            if (string.IsNullOrWhiteSpace(dto.Name) || dto.Name.Length > 127)
+                return UnprocessableEntity(new { status = 422, error = "Unprocessable Entity", message = "Reference Name is required (max 127 chars)." });
+
+            string refType = string.IsNullOrWhiteSpace(dto.Type) ? "Other" : dto.Type.Trim();
+            if (!await _db.ReferenceTypes.AnyAsync(rt => rt.Name == refType))
+                return UnprocessableEntity(new { status = 422, error = "Unprocessable Entity", message = $"ReferenceType '{refType}' does not exist in lookup table." });
+
+            var reference = new Reference
+            {
+                Name = dto.Name.Trim(),
+                Link = dto.Link?.Trim(),
+                Type = refType,
+                ProjectId = projectId
+            };
+
+            _db.References.Add(reference);
+            await _db.SaveChangesAsync();
+
+            if (dto.ImageId.HasValue)
+            {
+                var img = await _db.Images.FirstOrDefaultAsync(i => i.Id == dto.ImageId.Value);
+                if (img != null)
+                {
+                    img.ReferenceId = reference.Id;
+                    await _db.SaveChangesAsync();
+                }
+            }
+
+            return Created($"/api/projects/{projectId}/references/{reference.Id}", new
+            {
+                status = 201,
+                id = reference.Id,
+                projectId = reference.ProjectId,
+                name = reference.Name,
+                link = reference.Link,
+                type = reference.Type
+            });
+        }
+
         [HttpDelete("/api/projects/{projectId:int}/references/{refId:int}")]
         public async Task<IActionResult> ApiDeleteReference(int projectId, int refId)
         {
@@ -2278,6 +2346,35 @@ namespace Cosplabuilder.Controllers
             _db.References.Remove(r);
             await _db.SaveChangesAsync();
             return NoContent();
+        }
+
+        private async System.Threading.Tasks.Task SyncPartMaterialsAsync(int partId, List<int> linkedMaterialIds)
+        {
+            int? currentUserId = UserAccess.GetUserId(User);
+            if (!currentUserId.HasValue) return;
+
+            bool isAdmin = UserAccess.IsAdmin(User);
+            HashSet<int> allowedMatIds = isAdmin
+                ? (await _db.Materials.AsNoTracking().Select(m => m.Id).ToListAsync()).ToHashSet()
+                : await _emailService.GetOwnedMaterialIdsAsync(_db, currentUserId.Value);
+
+            var targetIds = linkedMaterialIds.Where(id => id > 0 && allowedMatIds.Contains(id)).Distinct().ToList();
+            var existingUses = await _db.MaterialUses.Where(mu => mu.PartId == partId).ToListAsync();
+
+            foreach (var mu in existingUses.Where(mu => allowedMatIds.Contains(mu.MaterialId) && !targetIds.Contains(mu.MaterialId)))
+            {
+                _db.MaterialUses.Remove(mu);
+            }
+
+            foreach (int matId in targetIds)
+            {
+                if (!existingUses.Any(mu => mu.MaterialId == matId))
+                {
+                    _db.MaterialUses.Add(new MaterialUse { PartId = partId, MaterialId = matId });
+                }
+            }
+
+            await _db.SaveChangesAsync();
         }
 
         [HttpGet("/api/status/{code:int}")]

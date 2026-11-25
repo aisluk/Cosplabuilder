@@ -19,66 +19,28 @@ namespace Cosplabuilder.Controllers
         [HttpGet("/")]
         [HttpGet("/Home")]
         [HttpGet("/Home/Index")]
-        public async Task<IActionResult> Index()
-        {
-            var model = new DashboardCompositeViewModel();
-            try
-            {
-                int? currentUserId = UserAccess.GetUserId(User);
-                bool isAdmin = UserAccess.IsAdmin(User);
+        public IActionResult Index() => View("~/Views/Home/Index.cshtml");
 
-                var projectsQuery = _db.Projects
-                    .Include(p => p.CoverImage)
-                    .Include(p => p.Owner)
-                        .ThenInclude(u => u!.AvatarImage)
-                    .Include(p => p.Parts)
-                    .AsQueryable();
-
-                if (!isAdmin)
-                {
-                    if (currentUserId.HasValue)
-                    {
-                        projectsQuery = projectsQuery.Where(p => p.IsPublic || p.UserId == currentUserId.Value);
-                    }
-                    else
-                    {
-                        projectsQuery = projectsQuery.Where(p => p.IsPublic);
-                    }
-                }
-
-                model.Projects = await projectsQuery
-                    .OrderByDescending(p => p.CreationDate)
-                    .Take(6)
-                    .ToListAsync();
-
-                var visibleProjectIds = model.Projects.Select(p => p.Id).ToList();
-                model.Parts = await _db.Parts.Where(pt => visibleProjectIds.Contains(pt.ProjectId)).ToListAsync();
-                var visiblePartIds = model.Parts.Select(pt => pt.Id).ToList();
-                model.Tasks = await _db.Tasks.Where(t => visiblePartIds.Contains(t.PartId)).ToListAsync();
-            }
-            catch
-            {
-                // graceful fallback if DB is initializing
-            }
-
-            return View(model);
-        }
-
-        [HttpGet("/Privacy")]
-        [HttpGet("/Home/Privacy")]
-        public IActionResult Privacy()
+        [HttpGet("/Admin")]
+        [HttpGet("/Home/Admin")]
+        [HttpGet("/api-console")]
+        public IActionResult Admin()
         {
             if (!UserAccess.IsAuthenticated(User))
             {
-                return RedirectToAction("Index", "Login");
+                return RedirectToAction("Index", "Login", new { returnUrl = Request.Path.Value });
             }
 
             if (!UserAccess.IsAdmin(User))
             {
-                return RedirectToAction("Error", new { code = 403, message = "Administrator privileges are required to view the REST API specification." });
+                return RedirectToAction("Error", "Home", new
+                {
+                    code = 403,
+                    message = "Administrator privileges are required to access the API Console."
+                });
             }
 
-            return View();
+            return View("~/Views/Home/Index.cshtml");
         }
 
         [ResponseCache(Duration = 0, Location = ResponseCacheLocation.None, NoStore = true)]

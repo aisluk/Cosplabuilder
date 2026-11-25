@@ -25,7 +25,7 @@ namespace Cosplabuilder.Controllers
         public IActionResult Index(string? returnUrl = null)
         {
             ViewData["ReturnUrl"] = returnUrl;
-            return View();
+            return View("~/Views/Home/Index.cshtml");
         }
 
         [HttpPost("/login")]

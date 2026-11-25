@@ -25,10 +25,9 @@ namespace Cosplabuilder.Controllers
 
         [HttpGet("/register")]
         [HttpGet("/Register/Index")]
-        public async Task<IActionResult> Index()
+        public IActionResult Index()
         {
-            await LoadLookupsAsync();
-            return View();
+            return View("~/Views/Home/Index.cshtml");
         }
 
         [HttpPost("/register")]

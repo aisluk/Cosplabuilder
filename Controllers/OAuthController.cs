@@ -56,7 +56,7 @@ namespace Cosplabuilder.Controllers
                 token_endpoint_auth_methods_supported = new[] { "client_secret_basic", "client_secret_post", "none" },
                 code_challenge_methods_supported = new[] { "S256", "plain" },
                 scopes_supported = OAuthScopes.AllSupported.ToArray(),
-                external_providers_supported = new[] { "google", "github", "discord" }
+                external_providers_supported = new[] { "google", "discord" }
             });
         }
 
@@ -683,7 +683,7 @@ namespace Cosplabuilder.Controllers
                 return OAuthErrorResult(StatusCodes.Status400BadRequest, new OAuthErrorResponse
                 {
                     Error = OAuthErrorCodes.InvalidRequest,
-                    ErrorDescription = "Both 'provider' (google, github, discord) and external 'token' are required."
+                    ErrorDescription = "Both 'provider' (google, discord) and external 'token' are required."
                 });
             }
 
@@ -744,6 +744,165 @@ namespace Cosplabuilder.Controllers
                     clientId = User.FindFirstValue("client_id"),
                     authProvider = User.FindFirstValue("auth_provider") ?? "local"
                 }
+            });
+        }
+
+        [HttpPut("/api/auth/preferences")]
+        public async Task<IActionResult> ApiUpdatePreferences([FromBody] ApiPreferencesDto? dto)
+        {
+            if (!UserAccess.IsAuthenticated(User))
+            {
+                return Unauthorized(new
+                {
+                    status = 401,
+                    error = OAuthErrorCodes.InvalidToken,
+                    error_description = "Authentication required to update preferences."
+                });
+            }
+
+            if (dto == null)
+            {
+                return BadRequest(new { status = 400, error = "Bad Request", message = "Request body is required." });
+            }
+
+            int? userId = UserAccess.GetUserId(User);
+            var user = userId.HasValue
+                ? await _db.Users.Include(u => u.AvatarImage).FirstOrDefaultAsync(u => u.Id == userId.Value)
+                : null;
+
+            if (user == null)
+            {
+                return NotFound(new { status = 404, error = "Not Found", message = "User account not found." });
+            }
+
+            if (!string.IsNullOrWhiteSpace(dto.Language))
+            {
+                if (!await _db.Languages.AnyAsync(l => l.Code == dto.Language.Trim()))
+                {
+                    return UnprocessableEntity(new { status = 422, error = "Unprocessable Entity", message = $"Unsupported language '{dto.Language}'." });
+                }
+                user.Language = dto.Language.Trim();
+            }
+
+            if (!string.IsNullOrWhiteSpace(dto.Currency))
+            {
+                if (!await _db.Currencies.AnyAsync(c => c.Code == dto.Currency.Trim()))
+                {
+                    return UnprocessableEntity(new { status = 422, error = "Unprocessable Entity", message = $"Unsupported currency '{dto.Currency}'." });
+                }
+                user.Currency = dto.Currency.Trim();
+            }
+
+            if (!string.IsNullOrWhiteSpace(dto.NewPassword))
+            {
+                if (dto.NewPassword.Length < 6)
+                {
+                    return UnprocessableEntity(new { status = 422, error = "Unprocessable Entity", message = "New password must be at least 6 characters long." });
+                }
+                user.PasswordHashed = PasswordHasher.HashPassword(dto.NewPassword);
+            }
+
+            if (dto.ImageId.HasValue)
+            {
+                var img = await _db.Images.FirstOrDefaultAsync(i => i.Id == dto.ImageId.Value);
+                if (img == null)
+                {
+                    return NotFound(new { status = 404, error = "Not Found", message = $"Image #{dto.ImageId.Value} was not found." });
+                }
+                user.ImageId = img.Id;
+                user.AvatarImage = img;
+            }
+
+            await _db.SaveChangesAsync();
+
+            string clientId = User.FindFirstValue("client_id") ?? "cosplabuilder-web";
+            string scope = user.Type >= 1 ? OAuthScopes.DefaultAdminScope : OAuthScopes.DefaultMemberScope;
+            string authProvider = User.FindFirstValue("auth_provider") ?? "local";
+            var refreshedTokens = await _oauthService.IssueTokenPairAsync(user, clientId, scope, authProvider);
+            _oauthService.SetAuthCookies(Response, refreshedTokens);
+
+            return Ok(refreshedTokens);
+        }
+
+        [HttpGet("/api/admin/users")]
+        public async Task<IActionResult> ApiAdminGetUsers()
+        {
+            if (!UserAccess.IsAuthenticated(User))
+            {
+                return Unauthorized(new { status = 401, error = OAuthErrorCodes.InvalidToken, error_description = "Authentication required." });
+            }
+
+            if (!UserAccess.IsAdmin(User))
+            {
+                return StatusCode(StatusCodes.Status403Forbidden, new
+                {
+                    status = 403,
+                    error = "Forbidden",
+                    message = "Administrator privileges are required to list users."
+                });
+            }
+
+            var users = await _db.Users
+                .AsNoTracking()
+                .Include(u => u.AvatarImage)
+                .OrderBy(u => u.Id)
+                .ToListAsync();
+
+            return Ok(users.Select(u => new
+            {
+                id = u.Id,
+                username = u.Username,
+                email = u.Email,
+                role = u.RoleName,
+                type = u.Type,
+                language = u.Language,
+                currency = u.Currency,
+                avatarUrl = ImageNameHasher.ResolveImageUrl(u.AvatarImage?.FilePath)
+            }));
+        }
+
+        [HttpPost("/api/admin/users/{targetUserId:int}/promote")]
+        public async Task<IActionResult> ApiAdminPromoteUser(int targetUserId)
+        {
+            if (!UserAccess.IsAuthenticated(User))
+            {
+                return Unauthorized(new { status = 401, error = OAuthErrorCodes.InvalidToken, error_description = "Authentication required." });
+            }
+
+            if (!UserAccess.IsAdmin(User))
+            {
+                return StatusCode(StatusCodes.Status403Forbidden, new
+                {
+                    status = 403,
+                    error = "Forbidden",
+                    message = "Administrator privileges are required to promote users."
+                });
+            }
+
+            if (targetUserId <= 0)
+            {
+                return BadRequest(new { status = 400, error = "Bad Request", message = "Invalid targetUserId." });
+            }
+
+            var targetUser = await _db.Users.Include(u => u.AvatarImage).FirstOrDefaultAsync(u => u.Id == targetUserId);
+            if (targetUser == null)
+            {
+                return NotFound(new { status = 404, error = "Not Found", message = $"User #{targetUserId} was not found." });
+            }
+
+            if (targetUser.Type >= 1)
+            {
+                return Conflict(new { status = 409, error = "Conflict", message = $"User '{targetUser.Username}' is already an Administrator." });
+            }
+
+            targetUser.Type = 1;
+            await _db.SaveChangesAsync();
+
+            return Ok(new
+            {
+                status = 200,
+                message = $"Promoted '{targetUser.Username}' to Administrator.",
+                user = OAuthTokenService.ToUserSummary(targetUser)
             });
         }
 

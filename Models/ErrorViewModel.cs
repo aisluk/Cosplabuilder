@@ -44,6 +44,7 @@ namespace Cosplabuilder.Models
         public string Type { get; set; } = "Other";
         public int? ImageId { get; set; }
         public int ProjectId { get; set; }
+        public List<int>? LinkedMaterialIds { get; set; }
     }
 
     public class TaskInputDto
@@ -83,12 +84,21 @@ namespace Cosplabuilder.Models
         public string? Link { get; set; }
         public string Type { get; set; } = "Other";
         public int ProjectId { get; set; }
+        public int? ImageId { get; set; }
     }
 
     public class LookupInputDto
     {
         public string? Code { get; set; }
         public string Name { get; set; } = string.Empty;
+    }
+
+    public class ApiPreferencesDto
+    {
+        public string? Language { get; set; }
+        public string? Currency { get; set; }
+        public string? NewPassword { get; set; }
+        public int? ImageId { get; set; }
     }
 
     public class DashboardCompositeViewModel
