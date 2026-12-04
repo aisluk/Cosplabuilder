@@ -404,19 +404,15 @@ namespace Cosplabuilder.Controllers
             string token = req.Token.Trim();
             if (string.Equals(req.TokenTypeHint, "access_token", StringComparison.OrdinalIgnoreCase) || token.Contains('.'))
             {
-                var principal = _oauthService.ValidateJwtPrincipal(token);
-                if (principal != null)
+                // RFC 7009 §2.2.1: access tokens are stateless short-lived JWTs and are not revocable here.
+                return OAuthErrorResult(StatusCodes.Status400BadRequest, new OAuthErrorResponse
                 {
-                    string? jti = UserAccess.GetTokenJti(principal);
-                    int? uid = UserAccess.GetUserId(principal);
-                    DateTime? exp = UserAccess.GetTokenExpirationUtc(principal);
-                    await _oauthService.RevokeSessionTokensAsync(uid, jti, exp, null, false, "OAuth2 /oauth/revoke");
-                }
+                    Error = "unsupported_token_type",
+                    ErrorDescription = "Only refresh tokens can be revoked. Access tokens expire automatically."
+                });
             }
-            else
-            {
-                await _oauthService.RevokeSessionTokensAsync(null, null, null, token, false, "OAuth2 /oauth/revoke");
-            }
+
+            await _oauthService.RevokeRefreshTokensAsync(null, token, false, "OAuth2 /oauth/revoke");
 
             // Per RFC 7009 Section 2.2, revocation endpoint returns 200 OK even if token was already invalid/revoked
             return Ok(new { revoked = true });
@@ -455,10 +451,6 @@ namespace Cosplabuilder.Controllers
                 }
 
                 string? jti = UserAccess.GetTokenJti(principal);
-                if (!string.IsNullOrWhiteSpace(jti) && await _oauthService.IsAccessTokenRevokedAsync(jti))
-                {
-                    return Ok(new { active = false });
-                }
 
                 return Ok(new
                 {
@@ -635,8 +627,6 @@ namespace Cosplabuilder.Controllers
         public async Task<IActionResult> ApiLogout([FromBody] ApiLogoutRequest? dto = null)
         {
             int? userId = UserAccess.GetUserId(User);
-            string? jti = UserAccess.GetTokenJti(User);
-            DateTime? exp = UserAccess.GetTokenExpirationUtc(User);
 
             string? refreshToken = dto?.RefreshToken;
             if (string.IsNullOrWhiteSpace(refreshToken) && Request.Cookies.TryGetValue(OAuthTokenService.RefreshTokenCookieName, out var cookieRt))
@@ -654,10 +644,8 @@ namespace Cosplabuilder.Controllers
                 });
             }
 
-            await _oauthService.RevokeSessionTokensAsync(
+            await _oauthService.RevokeRefreshTokensAsync(
                 userId,
-                jti,
-                exp,
                 refreshToken,
                 dto?.RevokeAll == true,
                 "API /api/auth/logout");
@@ -669,7 +657,7 @@ namespace Cosplabuilder.Controllers
             {
                 status = 200,
                 loggedOut = true,
-                message = "Access token and refresh token have been revoked."
+                message = "Refresh token has been revoked. The short-lived access token will expire on its own; discard it on the client."
             });
         }
 

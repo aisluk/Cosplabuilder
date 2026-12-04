@@ -61,7 +61,7 @@ namespace Cosplabuilder.Services
         }
 
         public int AccessTokenExpirationMinutes =>
-            Math.Max(1, _config.GetValue<int?>("JwtSettings:AccessTokenExpirationMinutes") ?? 15);
+            Math.Max(1, _config.GetValue<int?>("JwtSettings:AccessTokenExpirationMinutes") ?? 10);
 
         public int RefreshTokenExpirationDays =>
             Math.Max(1, _config.GetValue<int?>("JwtSettings:RefreshTokenExpirationDays") ?? 7);
@@ -136,18 +136,6 @@ namespace Cosplabuilder.Services
                         KEY `IX_RefreshToken_FamilyId` (`FamilyId`),
                         KEY `IX_RefreshToken_UserId` (`fk_Userid_User`),
                         CONSTRAINT `FK_RefreshToken_User` FOREIGN KEY (`fk_Userid_User`) REFERENCES `User` (`id_User`) ON DELETE CASCADE
-                    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_lithuanian_ci;");
-
-                await db.Database.ExecuteSqlRawAsync(@"
-                    CREATE TABLE IF NOT EXISTS `RevokedAccessToken` (
-                        `id_RevokedAccessToken` INT NOT NULL AUTO_INCREMENT,
-                        `Jti` VARCHAR(64) NOT NULL,
-                        `fk_Userid_User` INT NULL,
-                        `RevokedAtUtc` DATETIME NOT NULL,
-                        `ExpiresAtUtc` DATETIME NOT NULL,
-                        `Reason` VARCHAR(128) NULL,
-                        PRIMARY KEY (`id_RevokedAccessToken`),
-                        UNIQUE KEY `UQ_RevokedAccessToken_Jti` (`Jti`)
                     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_lithuanian_ci;");
 
                 await db.Database.ExecuteSqlRawAsync(@"
@@ -695,16 +683,8 @@ namespace Cosplabuilder.Services
                 effectiveScope = string.Join(" ", reqScopes.Distinct(StringComparer.Ordinal));
             }
 
-            // Revoke previous access token jti (if still valid) and rotate refresh token
-            if (!string.IsNullOrWhiteSpace(existing.AccessTokenJti))
-            {
-                await RevokeAccessTokenJtiAsync(
-                    existing.AccessTokenJti,
-                    existing.UserId,
-                    DateTime.UtcNow.AddMinutes(AccessTokenExpirationMinutes),
-                    "Rotated by refresh token");
-            }
-
+            // Rotate refresh token (old one is marked revoked below). The previous access token
+            // is not tracked server-side; it simply expires on its own short lifetime.
             string newScopeWithOffline = effectiveScope.Contains(OAuthScopes.OfflineAccess, StringComparison.Ordinal)
                 ? effectiveScope
                 : $"{effectiveScope} {OAuthScopes.OfflineAccess}".Trim();
@@ -810,38 +790,24 @@ namespace Cosplabuilder.Services
             return OAuthServiceResult<OAuthTokenResponse>.Ok(response);
         }
 
-        public async System.Threading.Tasks.Task RevokeSessionTokensAsync(
+        /// <summary>
+        /// Revokes refresh tokens only. Access tokens (JWT) are stateless and short-lived:
+        /// they are NOT stored or blacklisted server-side and simply expire on their own
+        /// (JwtSettings:AccessTokenExpirationMinutes). Once the refresh token is revoked,
+        /// no new access token can be obtained, so the session ends within that window.
+        /// </summary>
+        public async System.Threading.Tasks.Task RevokeRefreshTokensAsync(
             int? userId,
-            string? accessTokenJti,
-            DateTime? accessTokenExpiresAtUtc,
             string? rawRefreshToken,
             bool revokeAllForUser = false,
             string reason = "User logout")
         {
-            if (!string.IsNullOrWhiteSpace(accessTokenJti))
-            {
-                await RevokeAccessTokenJtiAsync(
-                    accessTokenJti,
-                    userId,
-                    accessTokenExpiresAtUtc ?? DateTime.UtcNow.AddMinutes(AccessTokenExpirationMinutes),
-                    reason);
-            }
-
             if (!string.IsNullOrWhiteSpace(rawRefreshToken))
             {
                 string hash = ComputeSha256Hex(rawRefreshToken.Trim());
                 var rt = await _db.RefreshTokens.FirstOrDefaultAsync(t => t.TokenHash == hash);
                 if (rt != null)
                 {
-                    if (!string.IsNullOrWhiteSpace(rt.AccessTokenJti))
-                    {
-                        await RevokeAccessTokenJtiAsync(
-                            rt.AccessTokenJti,
-                            rt.UserId,
-                            DateTime.UtcNow.AddMinutes(AccessTokenExpirationMinutes),
-                            reason);
-                    }
-
                     var familyTokens = await _db.RefreshTokens
                         .Where(t => t.FamilyId == rt.FamilyId && t.RevokedAtUtc == null)
                         .ToListAsync();
@@ -864,54 +830,10 @@ namespace Cosplabuilder.Services
                 {
                     item.RevokedAtUtc = DateTime.UtcNow;
                     item.RevokedReason = reason;
-                    if (!string.IsNullOrWhiteSpace(item.AccessTokenJti))
-                    {
-                        await RevokeAccessTokenJtiAsync(
-                            item.AccessTokenJti,
-                            userId,
-                            DateTime.UtcNow.AddMinutes(AccessTokenExpirationMinutes),
-                            reason);
-                    }
                 }
             }
 
             await _db.SaveChangesAsync();
-        }
-
-        public async Task<bool> IsAccessTokenRevokedAsync(string jti)
-        {
-            if (string.IsNullOrWhiteSpace(jti))
-            {
-                return true;
-            }
-
-            return await _db.RevokedAccessTokens.AsNoTracking().AnyAsync(r => r.Jti == jti);
-        }
-
-        public async System.Threading.Tasks.Task RevokeAccessTokenJtiAsync(
-            string jti,
-            int? userId,
-            DateTime expiresAtUtc,
-            string reason)
-        {
-            if (string.IsNullOrWhiteSpace(jti))
-            {
-                return;
-            }
-
-            bool exists = await _db.RevokedAccessTokens.AnyAsync(r => r.Jti == jti);
-            if (!exists)
-            {
-                _db.RevokedAccessTokens.Add(new RevokedAccessToken
-                {
-                    Jti = jti,
-                    UserId = userId,
-                    RevokedAtUtc = DateTime.UtcNow,
-                    ExpiresAtUtc = expiresAtUtc,
-                    Reason = reason
-                });
-                await _db.SaveChangesAsync();
-            }
         }
 
         public ClaimsPrincipal? ValidateJwtPrincipal(string jwtToken)

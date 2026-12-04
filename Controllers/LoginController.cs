@@ -70,26 +70,13 @@ namespace Cosplabuilder.Controllers
         public async Task<IActionResult> Logout()
         {
             int? userId = UserAccess.GetUserId(User);
-            string? jti = UserAccess.GetTokenJti(User);
-            DateTime? exp = UserAccess.GetTokenExpirationUtc(User);
-
-            if (string.IsNullOrWhiteSpace(jti) && Request.Cookies.TryGetValue(OAuthTokenService.AccessTokenCookieName, out var accessCookie))
-            {
-                var principal = _oauthService.ValidateJwtPrincipal(accessCookie);
-                if (principal != null)
-                {
-                    userId ??= UserAccess.GetUserId(principal);
-                    jti = UserAccess.GetTokenJti(principal);
-                    exp = UserAccess.GetTokenExpirationUtc(principal);
-                }
-            }
 
             Request.Cookies.TryGetValue(OAuthTokenService.RefreshTokenCookieName, out var refreshCookie);
 
-            await _oauthService.RevokeSessionTokensAsync(
+            // Only the refresh token (and its rotation family) is revoked server-side.
+            // The short-lived access token cookie is deleted from the browser and expires on its own.
+            await _oauthService.RevokeRefreshTokensAsync(
                 userId,
-                jti,
-                exp,
                 refreshCookie,
                 revokeAllForUser: false,
                 reason: "Browser logout");
@@ -97,7 +84,7 @@ namespace Cosplabuilder.Controllers
             _oauthService.ClearAuthCookies(Response);
             await HttpContext.SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme);
 
-            TempData["FlashSuccess"] = "You have been signed out and your session tokens were revoked.";
+            TempData["FlashSuccess"] = "You have been signed out and your refresh token was revoked.";
             return RedirectToAction("Index", "Home");
         }
     }

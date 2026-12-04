@@ -217,32 +217,6 @@ namespace Cosplabuilder.Models
         public bool IsActive => !IsRevoked && !IsExpired;
     }
 
-    [Table("RevokedAccessToken")]
-    public class RevokedAccessToken
-    {
-        [Key]
-        [Column("id_RevokedAccessToken")]
-        public int Id { get; set; }
-
-        [Required]
-        [MaxLength(64)]
-        [Column("Jti")]
-        public string Jti { get; set; } = string.Empty;
-
-        [Column("fk_Userid_User")]
-        public int? UserId { get; set; }
-
-        [Column("RevokedAtUtc")]
-        public DateTime RevokedAtUtc { get; set; } = DateTime.UtcNow;
-
-        [Column("ExpiresAtUtc")]
-        public DateTime ExpiresAtUtc { get; set; }
-
-        [MaxLength(128)]
-        [Column("Reason")]
-        public string? Reason { get; set; }
-    }
-
     [Table("ExternalUserLogin")]
     public class ExternalUserLogin
     {

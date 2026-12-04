@@ -1,5 +1,5 @@
-/* ==========================================================================
-   Cosplabuilder — Vue 3 Client-Side Single Page Application (app.js)
+﻿/* ==========================================================================
+   Cosplabuilder â€” Vue 3 Client-Side Single Page Application (app.js)
    Communicates exclusively via JSON REST & OAuth 2.0 endpoints.
    Zero native alert() or confirm() dialogs.
    ========================================================================== */
@@ -654,7 +654,7 @@
 
             async function handleLogout(revokeAll = false) {
                 await api.auth.logout(revokeAll);
-                api.notify("info", "Signed Out", "Your JWT and Refresh Token have been revoked.");
+                api.notify("info", "Signed Out", "Your refresh token has been revoked.");
                 if (["dashboard", "tools", "materials", "apiConsole"].includes(route.value.name)) {
                     navigate("/");
                 } else {
@@ -2296,7 +2296,7 @@
                     </div>
                     <div class="cb-token-box">
                         <div><strong>JTI:</strong> <code>{{ store.tokenInfo?.jti || 'cookie-session' }}</code> &middot; <strong>Client:</strong> <code>{{ store.tokenInfo?.clientId || 'cosplabuilder-web' }}</code> &middot; <strong>Provider:</strong> <code>{{ store.tokenInfo?.authProvider || 'local' }}</code></div>
-                        <div><strong>Expires (UTC):</strong> <code>{{ store.tokenInfo?.expiresAtUtc || 'Short-lived (15 min)' }}</code></div>
+                        <div><strong>Expires (UTC):</strong> <code>{{ store.tokenInfo?.expiresAtUtc || 'Short-lived (10 min)' }}</code></div>
                         <div class="cb-tag-list">
                             <strong>Scopes:</strong>
                             <span v-for="sc in (store.tokenInfo?.scopes || [])" :key="sc" class="cb-badge cb-badge-type">{{ sc }}</span>
@@ -2688,7 +2688,7 @@
                     </div>
 
                     <div class="cb-form-group">
-                        <label class="cb-label">Progress ({{ projectModal.form.progress }}% — Range Slider &amp; Spinner)</label>
+                        <label class="cb-label">Progress ({{ projectModal.form.progress }}% â€” Range Slider &amp; Spinner)</label>
                         <div class="cb-range-row">
                             <input class="cb-range" type="range" min="0" max="100" step="1" v-model.number="projectModal.form.progress" />
                             <input class="cb-input cb-range-val" type="number" min="0" max="100" step="1" v-model.number="projectModal.form.progress" />
