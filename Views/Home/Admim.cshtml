@@ -1,4 +1,4 @@
-@{
+﻿@{
     ViewData["Title"] = "REST API Specification";
 }
 
@@ -43,7 +43,7 @@
                 <tr>
                     <td><strong>Revoke / Introspect</strong></td>
                     <td><code>POST /oauth/revoke</code> &amp; <code>POST /oauth/introspect</code></td>
-                    <td>Revokes refresh/access tokens or checks active status.</td>
+                    <td>Revokes refresh tokens (access tokens expire on their own) or checks active status.</td>
                     <td>200, 400, 401</td>
                 </tr>
                 <tr>

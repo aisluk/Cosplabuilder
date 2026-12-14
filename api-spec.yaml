@@ -1,0 +1,3452 @@
+openapi: 3.0.3
+info:
+  title: Cosplabuilder REST & OAuth 2.0 API
+  version: 1.0.0
+  description: |
+    OpenAPI 3.0.3 specifikacija **Cosplabuilder** sistemai (ASP.NET Core .NET 10 + MySQL).
+
+    ### Autentifikacija ir autorizacija
+    - **Access Token (Stateless JWT, HS256, 10 min.):** perduodamas `Authorization: Bearer <jwt>` antraštėje arba `HttpOnly` + `Secure` + `SameSite=Lax` slapuke (`Cosplabuilder.AccessToken`). Serveryje nesaugomas ir neatšaukiamas – pasibaigia savaime.
+    - **Refresh Token (Opaque, 7 d.):** 64 atsitiktiniai baitai (Base64URL), duomenų bazėje saugoma tik SHA-256 maiša su `FamilyId`. Kiekvieno atnaujinimo metu vykdoma rotacija ir pakartotinio panaudojimo aptikimas (reuse detection). Atšaukiami tik refresh žetonai.
+    - **Rolės (RBAC) ir nuosavybė:** `Guest`, `Member` (`User.Type = 0`), `Admin` (`User.Type >= 1`). Paprastas naudotojas gali keisti/trinti tik savo resursus (`403 Forbidden` bandant keisti svetimus).
+
+servers:
+  - url: https://localhost:7003
+    description: Local HTTPS development server
+  - url: http://localhost:5111
+    description: Local HTTP development server
+  - url: https://{cloudRunHost}
+    description: Google Cloud Run production deployment
+    variables:
+      cloudRunHost:
+        default: cosplabuilder-1073044170965.europe-west1.run.app
+        description: Deployed Cloud Run service hostname
+
+tags:
+  - name: OAuth 2.0
+    description: RFC 6749 / RFC 7009 / RFC 7662 / RFC 8414 OAuth 2.0 server endpoints
+  - name: Authentication
+    description: REST JSON authentication, registration, refresh, logout, and user profile endpoints
+  - name: Projects
+    description: Cosplay project CRUD with pagination, filtering, and ETag caching
+  - name: Parts
+    description: Costume parts management (flat and hierarchical under projects)
+  - name: Tasks
+    description: Part task tracking (flat and hierarchical under projects/parts)
+  - name: References
+    description: External visual/link references attached to projects
+  - name: Workshop - Tools
+    description: Personal workshop tools inventory
+  - name: Workshop - Materials
+    description: Personal workshop materials inventory
+  - name: Dashboard
+    description: Composite user dashboard and summary metrics
+  - name: Lookups
+    description: System taxonomy lists (read public, extend Admin-only)
+  - name: Media
+    description: Multipart image uploads
+  - name: Admin
+    description: Administrator-only user management endpoints
+  - name: Diagnostics
+    description: Standardized HTTP status code verification endpoint
+
+paths:
+  # ============================================================================
+  # OAUTH 2.0
+  # ============================================================================
+  /.well-known/oauth-authorization-server:
+    get:
+      tags: [OAuth 2.0]
+      summary: OAuth 2.0 Authorization Server Metadata (RFC 8414)
+      description: Returns discovery metadata including endpoints, supported grants, PKCE methods, and scopes.
+      operationId: getOAuthDiscoveryMetadata
+      responses:
+        '200':
+          description: Discovery metadata returned
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DiscoveryMetadataResponse'
+              example:
+                issuer: Cosplabuilder.AuthServer
+                authorization_endpoint: https://localhost:7003/oauth/authorize
+                token_endpoint: https://localhost:7003/oauth/token
+                revocation_endpoint: https://localhost:7003/oauth/revoke
+                introspection_endpoint: https://localhost:7003/oauth/introspect
+                registration_endpoint: https://localhost:7003/api/auth/register
+                response_types_supported: ["code"]
+                grant_types_supported: ["authorization_code", "refresh_token", "password", "client_credentials", "external_token"]
+                token_endpoint_auth_methods_supported: ["client_secret_basic", "client_secret_post", "none"]
+                code_challenge_methods_supported: ["S256", "plain"]
+                scopes_supported: ["openid", "profile", "email", "projects:read", "projects:write", "workshop:read", "workshop:write", "offline_access", "admin"]
+                external_providers_supported: ["google", "discord"]
+
+  /oauth/authorize:
+    get:
+      tags: [OAuth 2.0]
+      summary: OAuth 2.0 Authorization Endpoint (Authorization Code + PKCE)
+      description: Validates client, redirect URI, scope, and PKCE parameters. Redirects unauthenticated users to `/login` or renders the HTML consent screen.
+      operationId: oauthAuthorizeGet
+      security:
+        - cookieAuth: []
+        - bearerAuth: []
+        - {}
+      parameters:
+        - name: response_type
+          in: query
+          required: true
+          schema:
+            type: string
+            enum: [code]
+          example: code
+        - name: client_id
+          in: query
+          required: true
+          schema:
+            type: string
+          example: cosplabuilder-mobile
+        - name: redirect_uri
+          in: query
+          required: true
+          schema:
+            type: string
+            format: uri
+          example: https://localhost:7003/oauth/callback
+        - name: scope
+          in: query
+          required: false
+          schema:
+            type: string
+          example: openid profile email projects:read projects:write offline_access
+        - name: state
+          in: query
+          required: false
+          schema:
+            type: string
+          example: xyz987state
+        - name: code_challenge
+          in: query
+          required: false
+          description: Required for public clients (PKCE)
+          schema:
+            type: string
+          example: E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM
+        - name: code_challenge_method
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [S256, plain]
+            default: S256
+          example: S256
+      responses:
+        '200':
+          description: HTML consent screen rendered for authenticated user
+          content:
+            text/html:
+              schema:
+                type: string
+              example: "<!DOCTYPE html><html><body><h1>Authorize Cosplabuilder Mobile App</h1></body></html>"
+        '302':
+          description: Redirects to `/login` (if unauthenticated) or back to `redirect_uri` with error query params
+        '400':
+          $ref: '#/components/responses/OAuthBadRequest'
+        '401':
+          $ref: '#/components/responses/OAuthInvalidClient'
+
+    post:
+      tags: [OAuth 2.0]
+      summary: Confirm or Deny OAuth 2.0 Authorization Consent
+      description: Processes user consent (`approve` or `deny`). On approval, creates a 5-minute single-use authorization code and redirects to `redirect_uri?code=...&state=...`.
+      operationId: oauthAuthorizePost
+      security:
+        - cookieAuth: []
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              required: [clientId, redirectUri, decision]
+              properties:
+                clientId:
+                  type: string
+                  example: cosplabuilder-mobile
+                redirectUri:
+                  type: string
+                  example: https://localhost:7003/oauth/callback
+                scope:
+                  type: string
+                  example: openid profile projects:read offline_access
+                state:
+                  type: string
+                  example: xyz987state
+                codeChallenge:
+                  type: string
+                  example: E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM
+                codeChallengeMethod:
+                  type: string
+                  example: S256
+                decision:
+                  type: string
+                  enum: [approve, deny]
+                  example: approve
+      responses:
+        '302':
+          description: Redirects to `redirect_uri` with `code` (on approve) or `error=access_denied` (on deny)
+        '400':
+          $ref: '#/components/responses/OAuthBadRequest'
+        '401':
+          $ref: '#/components/responses/OAuthInvalidClient'
+
+  /oauth/callback:
+    get:
+      tags: [OAuth 2.0]
+      summary: Built-in OAuth 2.0 Callback Preview
+      description: Helper callback endpoint that echoes the received authorization `code` or OAuth `error` in JSON for testing.
+      operationId: oauthCallbackPreview
+      parameters:
+        - name: code
+          in: query
+          schema:
+            type: string
+          example: 7f8a9c12b34d56e78f90a1b2c3d4e5f6
+        - name: state
+          in: query
+          schema:
+            type: string
+          example: xyz987state
+        - name: error
+          in: query
+          schema:
+            type: string
+        - name: error_description
+          in: query
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Callback payload preview
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                  code:
+                    type: string
+                    nullable: true
+                  state:
+                    type: string
+                    nullable: true
+                  error:
+                    type: string
+                    nullable: true
+                  error_description:
+                    type: string
+                    nullable: true
+              example:
+                status: ok
+                code: 7f8a9c12b34d56e78f90a1b2c3d4e5f6
+                state: xyz987state
+                error: null
+                error_description: null
+
+  /oauth/token:
+    post:
+      tags: [OAuth 2.0]
+      summary: OAuth 2.0 Token Endpoint (Issue & Rotate Tokens)
+      description: |
+        Issues a stateless 10-minute HS256 JWT access token and (when `offline_access` is granted) a revocable 7-day refresh token.
+        Supports `password`, `refresh_token`, `authorization_code` (with PKCE), `client_credentials`, and `external_token` (Google/Discord).
+        Accepts `application/x-www-form-urlencoded` or `application/json`, and optional HTTP Basic client credentials.
+      operationId: oauthToken
+      security:
+        - basicAuth: []
+        - {}
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/OAuthTokenRequest'
+            examples:
+              passwordGrant:
+                summary: Resource Owner Password Credentials
+                value:
+                  grant_type: password
+                  client_id: cosplabuilder-postman
+                  client_secret: cosplabuilder-postman-secret-2026
+                  username: admin
+                  password: admin
+                  scope: openid profile email projects:read projects:write workshop:read workshop:write offline_access admin
+              refreshTokenGrant:
+                summary: Refresh Token Rotation
+                value:
+                  grant_type: refresh_token
+                  client_id: cosplabuilder-postman
+                  client_secret: cosplabuilder-postman-secret-2026
+                  refresh_token: dGhpcy1pcy1hLXJhbmRvbS02NC1ieXRlLXJlZnJlc2gtdG9rZW4
+              authorizationCodeGrant:
+                summary: Authorization Code + PKCE Exchange
+                value:
+                  grant_type: authorization_code
+                  client_id: cosplabuilder-mobile
+                  code: 7f8a9c12b34d56e78f90a1b2c3d4e5f6
+                  redirect_uri: https://localhost:7003/oauth/callback
+                  code_verifier: dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk
+              clientCredentialsGrant:
+                summary: Client Credentials (Machine-to-Machine)
+                value:
+                  grant_type: client_credentials
+                  client_id: cosplabuilder-postman
+                  client_secret: cosplabuilder-postman-secret-2026
+                  scope: projects:read
+              externalTokenGrant:
+                summary: External Provider (Google / Discord)
+                value:
+                  grant_type: external_token
+                  client_id: cosplabuilder-mobile
+                  provider: google
+                  external_token: eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9...
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OAuthTokenRequest'
+            example:
+              grant_type: password
+              client_id: cosplabuilder-postman
+              client_secret: cosplabuilder-postman-secret-2026
+              username: admin
+              password: admin
+              scope: openid profile email projects:read projects:write offline_access admin
+      responses:
+        '200':
+          description: Token pair issued successfully
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OAuthTokenResponse'
+              examples:
+                userTokens:
+                  summary: User JWT + Refresh Token
+                  value:
+                    access_token: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxIiwibmFtZSI6ImFkbWluIiwicm9sZSI6IkFkbWluIn0.signature
+                    token_type: Bearer
+                    expires_in: 600
+                    refresh_token: rF9k2Lm8Pq3Xz7Vw1Nc5Bh4Jt6Dy0Gs
+                    scope: openid profile email projects:read projects:write workshop:read workshop:write offline_access admin
+                    user:
+                      id: 1
+                      username: admin
+                      email: admin@cosplabuilder.local
+                      role: Admin
+                      language: English
+                      currency: EUR
+                      avatarUrl: /uploads/img_avatar.png
+                clientCredentialsToken:
+                  summary: Client Credentials JWT (no refresh token)
+                  value:
+                    access_token: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJjbGllbnQ6Y29zcGxhYnVpbGRlci1wb3N0bWFuIiwicm9sZSI6Ikd1ZXN0In0.signature
+                    token_type: Bearer
+                    expires_in: 600
+                    scope: projects:read
+        '400':
+          description: RFC 6749 OAuth error (`invalid_request`, `invalid_grant`, `unauthorized_client`, `unsupported_grant_type`, `invalid_scope`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OAuthErrorResponse'
+              examples:
+                invalidRequest:
+                  summary: Missing grant_type
+                  value:
+                    error: invalid_request
+                    error_description: "Missing required parameter 'grant_type'."
+                invalidGrant:
+                  summary: Bad credentials or revoked/reused refresh token
+                  value:
+                    error: invalid_grant
+                    error_description: "Refresh token has been revoked."
+                unsupportedGrantType:
+                  summary: Unsupported grant_type
+                  value:
+                    error: unsupported_grant_type
+                    error_description: "Grant type 'magic' is not supported."
+                unauthorizedClient:
+                  summary: Client not allowed to use grant
+                  value:
+                    error: unauthorized_client
+                    error_description: "Client 'cosplabuilder-mobile' is not authorized to use grant_type 'client_credentials'."
+                invalidScope:
+                  summary: Invalid or disallowed scope
+                  value:
+                    error: invalid_scope
+                    error_description: "Requested scope 'admin' requires Administrator role."
+        '401':
+          $ref: '#/components/responses/OAuthInvalidClient'
+
+  /oauth/revoke:
+    post:
+      tags: [OAuth 2.0]
+      summary: Revoke a Refresh Token (RFC 7009)
+      description: |
+        Revokes a refresh token and its entire rotation family (`FamilyId`).
+        Access tokens are stateless short-lived JWTs and cannot be revoked server-side (`400 unsupported_token_type`).
+      operationId: oauthRevoke
+      security:
+        - basicAuth: []
+        - {}
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/OAuthRevokeRequest'
+            example:
+              client_id: cosplabuilder-mobile
+              token: rF9k2Lm8Pq3Xz7Vw1Nc5Bh4Jt6Dy0Gs
+              token_type_hint: refresh_token
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OAuthRevokeRequest'
+            example:
+              client_id: cosplabuilder-postman
+              client_secret: cosplabuilder-postman-secret-2026
+              token: rF9k2Lm8Pq3Xz7Vw1Nc5Bh4Jt6Dy0Gs
+              token_type_hint: refresh_token
+      responses:
+        '200':
+          description: Refresh token revoked (RFC 7009 §2.2 returns 200 even if already revoked)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  revoked:
+                    type: boolean
+              example:
+                revoked: true
+        '400':
+          description: Missing token or unsupported token type (attempting to revoke a stateless access token)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OAuthErrorResponse'
+              examples:
+                unsupportedTokenType:
+                  summary: Attempted access token revocation
+                  value:
+                    error: unsupported_token_type
+                    error_description: "Only refresh tokens can be revoked. Access tokens expire automatically."
+                missingToken:
+                  summary: Missing token parameter
+                  value:
+                    error: invalid_request
+                    error_description: "Missing required parameter 'token'."
+        '401':
+          $ref: '#/components/responses/OAuthInvalidClient'
+
+  /oauth/introspect:
+    post:
+      tags: [OAuth 2.0]
+      summary: Token Introspection (RFC 7662)
+      description: Inspects an access token (validates JWT signature & expiry) or refresh token (checks DB active status & expiry).
+      operationId: oauthIntrospect
+      security:
+        - basicAuth: []
+        - {}
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/OAuthRevokeRequest'
+            example:
+              client_id: cosplabuilder-postman
+              client_secret: cosplabuilder-postman-secret-2026
+              token: rF9k2Lm8Pq3Xz7Vw1Nc5Bh4Jt6Dy0Gs
+      responses:
+        '200':
+          description: Introspection status returned
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IntrospectResponse'
+              examples:
+                activeAccessToken:
+                  summary: Active JWT access token
+                  value:
+                    active: true
+                    token_type: Bearer
+                    sub: "1"
+                    username: admin
+                    role: Admin
+                    scope: openid profile email projects:read projects:write offline_access admin
+                    client_id: cosplabuilder-postman
+                    jti: 9f2c8d104a3b4e70a6c5d123456789ab
+                    exp: "1796165400"
+                activeRefreshToken:
+                  summary: Active refresh token
+                  value:
+                    active: true
+                    token_type: refresh_token
+                    sub: "1"
+                    username: admin
+                    role: Admin
+                    scope: openid profile email projects:read projects:write offline_access admin
+                    client_id: cosplabuilder-postman
+                    exp: 1796770200
+                inactiveToken:
+                  summary: Expired, revoked, or invalid token
+                  value:
+                    active: false
+        '400':
+          $ref: '#/components/responses/OAuthBadRequest'
+        '401':
+          $ref: '#/components/responses/OAuthInvalidClient'
+
+  # ============================================================================
+  # AUTHENTICATION (REST JSON)
+  # ============================================================================
+  /api/auth/register:
+    post:
+      tags: [Authentication]
+      summary: Register a New Member Account
+      description: Creates a new user with role `Member` (`Type = 0`), hashes the password with salted PBKDF2-SHA256, issues a JWT + refresh token pair, and sets HttpOnly Secure cookies.
+      operationId: apiRegister
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ApiRegisterRequest'
+            example:
+              username: new_cosplayer
+              email: cosplayer@example.com
+              password: SecretPassword123!
+              confirmPassword: SecretPassword123!
+              language: English
+              currency: EUR
+              clientId: cosplabuilder-mobile
+      responses:
+        '201':
+          description: Account registered and token pair issued
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OAuthTokenResponse'
+              example:
+                access_token: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...
+                token_type: Bearer
+                expires_in: 600
+                refresh_token: rF9k2Lm8Pq3Xz7Vw1Nc5Bh4Jt6Dy0Gs
+                scope: openid profile email projects:read projects:write workshop:read workshop:write offline_access
+                user:
+                  id: 12
+                  username: new_cosplayer
+                  email: cosplayer@example.com
+                  role: Member
+                  language: English
+                  currency: EUR
+                  avatarUrl: null
+        '400':
+          $ref: '#/components/responses/OAuthBadRequest'
+        '409':
+          description: Username or email already exists
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                status: 409
+                error: Conflict
+                message: A user with that username or email already exists.
+        '422':
+          description: Validation error (username length, password length, password mismatch)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                status: 422
+                error: Unprocessable Entity
+                message: Password must be at least 6 characters long.
+
+  /api/auth/login:
+    post:
+      tags: [Authentication]
+      summary: Sign In with Username or Email
+      description: Authenticates user credentials, returns a 10-minute JWT access token + 7-day refresh token, and sets `HttpOnly` + `Secure` cookies.
+      operationId: apiLogin
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ApiLoginRequest'
+            example:
+              usernameOrEmail: new_cosplayer
+              password: SecretPassword123!
+              clientId: cosplabuilder-mobile
+      responses:
+        '200':
+          description: Login succeeded
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OAuthTokenResponse'
+              example:
+                access_token: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...
+                token_type: Bearer
+                expires_in: 600
+                refresh_token: rF9k2Lm8Pq3Xz7Vw1Nc5Bh4Jt6Dy0Gs
+                scope: openid profile email projects:read projects:write workshop:read workshop:write offline_access
+                user:
+                  id: 12
+                  username: new_cosplayer
+                  email: cosplayer@example.com
+                  role: Member
+                  language: English
+                  currency: EUR
+                  avatarUrl: null
+        '400':
+          $ref: '#/components/responses/OAuthBadRequest'
+        '401':
+          description: Invalid username/email or password
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OAuthErrorResponse'
+              example:
+                status: 401
+                error: invalid_grant
+                error_description: Invalid username/email or password.
+
+  /api/auth/refresh:
+    post:
+      tags: [Authentication]
+      summary: Rotate Refresh Token and Obtain New Access JWT
+      description: Reads `refresh_token` from the JSON body or `Cosplabuilder.RefreshToken` cookie, rotates the refresh token within its family, and updates auth cookies. Replaying a rotated token revokes the entire family.
+      operationId: apiRefresh
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ApiRefreshRequest'
+            example:
+              refresh_token: rF9k2Lm8Pq3Xz7Vw1Nc5Bh4Jt6Dy0Gs
+              client_id: cosplabuilder-mobile
+      responses:
+        '200':
+          description: New access + refresh token pair issued
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OAuthTokenResponse'
+              example:
+                access_token: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...new
+                token_type: Bearer
+                expires_in: 600
+                refresh_token: kL2mN9pQ4rS7tU1vW5xY8zA0bC3dE6fG
+                scope: openid profile email projects:read projects:write workshop:read workshop:write offline_access
+        '400':
+          description: Missing, expired, revoked, or reused refresh token
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OAuthErrorResponse'
+              example:
+                error: invalid_grant
+                error_description: Refresh token has been revoked.
+
+  /api/auth/logout:
+    post:
+      tags: [Authentication]
+      summary: Sign Out and Revoke Refresh Token(s)
+      description: Revokes the session's refresh token family (or all refresh token families across all devices if `revoke_all` is `true`) and deletes browser auth cookies. Access tokens expire naturally within 10 minutes.
+      operationId: apiLogout
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ApiLogoutRequest'
+            example:
+              refresh_token: kL2mN9pQ4rS7tU1vW5xY8zA0bC3dE6fG
+              revoke_all: false
+      responses:
+        '200':
+          description: Refresh token(s) revoked and cookies cleared
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: integer
+                  loggedOut:
+                    type: boolean
+                  message:
+                    type: string
+              example:
+                status: 200
+                loggedOut: true
+                message: "Refresh token has been revoked. The short-lived access token will expire on its own; discard it on the client."
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /api/auth/external:
+    post:
+      tags: [Authentication]
+      summary: Sign In via External Provider (Google or Discord)
+      description: Verifies an external provider token (`google` ID token or `discord` access token), links or provisions a Member user, and returns Cosplabuilder tokens.
+      operationId: apiExternalLoginBody
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ExternalAuthRequest'
+            example:
+              provider: google
+              token: eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9...
+              client_id: cosplabuilder-mobile
+      responses:
+        '200':
+          description: External authentication succeeded
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OAuthTokenResponse'
+        '400':
+          $ref: '#/components/responses/OAuthBadRequest'
+
+  /api/auth/external/{provider}:
+    post:
+      tags: [Authentication]
+      summary: Sign In via External Provider (Provider in Path)
+      description: Same as `POST /api/auth/external`, specifying `provider` (`google` or `discord`) in the URL path.
+      operationId: apiExternalLoginPath
+      parameters:
+        - name: provider
+          in: path
+          required: true
+          schema:
+            type: string
+            enum: [google, discord]
+          example: discord
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ExternalAuthRequest'
+            example:
+              token: discord_access_token_value
+              client_id: cosplabuilder-mobile
+      responses:
+        '200':
+          description: External authentication succeeded
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OAuthTokenResponse'
+        '400':
+          $ref: '#/components/responses/OAuthBadRequest'
+
+  /api/auth/me:
+    get:
+      tags: [Authentication]
+      summary: Get Current Authenticated User & Token Claims
+      description: Returns the authenticated user's profile and active JWT metadata (`jti`, `expiresAtUtc`, `scopes`, `clientId`, `authProvider`).
+      operationId: apiGetMe
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      responses:
+        '200':
+          description: Current user claims returned
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MeResponse'
+              example:
+                id: 1
+                username: admin
+                email: admin@cosplabuilder.local
+                role: Admin
+                userType: 1
+                language: English
+                currency: EUR
+                avatarUrl: /uploads/img_avatar.png
+                token:
+                  jti: 9f2c8d104a3b4e70a6c5d123456789ab
+                  expiresAtUtc: "2026-12-14T00:10:00Z"
+                  scopes: ["openid", "profile", "email", "projects:read", "projects:write", "offline_access", "admin"]
+                  clientId: cosplabuilder-web
+                  authProvider: local
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /api/auth/preferences:
+    put:
+      tags: [Authentication]
+      summary: Update Current User Preferences
+      description: Updates language, currency, password, or avatar image and returns a refreshed token pair reflecting updated claims.
+      operationId: apiUpdatePreferences
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ApiPreferencesDto'
+            example:
+              language: Lithuanian
+              currency: EUR
+              imageId: 4
+      responses:
+        '200':
+          description: Preferences updated and refreshed tokens returned
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OAuthTokenResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+
+  # ============================================================================
+  # PROJECTS
+  # ============================================================================
+  /api/projects:
+    get:
+      tags: [Projects]
+      summary: List Projects (Paginated & Filtered)
+      description: Returns public projects for guests, public + own projects for members, and all projects for admins. Supports ETag / `If-None-Match` (`304 Not Modified`).
+      operationId: listProjects
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+        - {}
+      parameters:
+        - name: search
+          in: query
+          schema:
+            type: string
+          example: Samurai
+        - name: status
+          in: query
+          schema:
+            type: string
+          example: Planned
+        - name: fandom
+          in: query
+          schema:
+            type: string
+          example: Cyberpunk
+        - name: sortBy
+          in: query
+          schema:
+            type: string
+            enum: [progress_desc, budget_desc, name_asc]
+          example: progress_desc
+        - name: userId
+          in: query
+          schema:
+            type: integer
+          example: 1
+        - name: page
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            default: 1
+          example: 1
+        - name: pageSize
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 6
+          example: 10
+        - name: If-None-Match
+          in: header
+          required: false
+          description: Optional ETag for conditional caching
+          schema:
+            type: string
+          example: "\"a1b2c3d4e5f6a1b2c3d4e5f6\""
+      responses:
+        '200':
+          description: Paginated project list
+          headers:
+            ETag:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaginatedProjectsResponse'
+              example:
+                page: 1
+                pageSize: 10
+                totalItems: 1
+                totalPages: 1
+                filters:
+                  search: Samurai
+                  status: Planned
+                  fandom: null
+                  sortBy: null
+                  userId: null
+                items:
+                  - id: 5
+                    name: Cyber Samurai 2077
+                    fandom: Cyberpunk
+                    character: V / Samurai
+                    description: Detailed armor suit with LED integration
+                    progress: 30
+                    creationDate: "2026-11-10"
+                    completionDate: "2027-04-01"
+                    budget: 350.00
+                    status: Planned
+                    isPublic: true
+                    imageId: 2
+                    userId: 1
+                    ownerUsername: admin
+                    ownerAvatarUrl: /uploads/img_avatar.png
+                    partsCount: 3
+                    hypermedia:
+                      imageUrl: /uploads/img_cover.png
+                      imageAlt: Armor cover
+                      self: /api/projects/5
+                      parts: /api/projects/5/parts
+                      gui: /projects/5
+        '304':
+          description: Not Modified (ETag matched `If-None-Match`)
+        '400':
+          $ref: '#/components/responses/BadRequest'
+
+    post:
+      tags: [Projects]
+      summary: Create a New Project
+      description: Creates a cosplay project owned by the authenticated user.
+      operationId: createProject
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProjectInputDto'
+            example:
+              name: Cyber Samurai 2077
+              fandom: Cyberpunk
+              character: V / Samurai
+              description: Detailed armor suit with LED integration and katana prop
+              progress: 10
+              creationDate: "2026-11-10T00:00:00"
+              completionDate: "2027-04-01T00:00:00"
+              budget: 350.00
+              status: Planned
+              isPublic: true
+      responses:
+        '201':
+          description: Project created
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: integer }
+                  id: { type: integer }
+                  name: { type: string }
+                  statusValue: { type: string }
+                  isPublic: { type: boolean }
+                  progress: { type: integer }
+                  hypermedia: { type: object }
+              example:
+                status: 201
+                id: 5
+                name: Cyber Samurai 2077
+                statusValue: Planned
+                isPublic: true
+                progress: 10
+                hypermedia:
+                  self: /api/projects/5
+                  parts: /api/projects/5/parts
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+
+  /api/projects/{projectId}:
+    get:
+      tags: [Projects]
+      summary: Get Project by ID
+      description: Returns full details of a project including references and hypermedia links. Private projects are restricted to the owner or an Admin.
+      operationId: getProjectById
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+        - {}
+      parameters:
+        - $ref: '#/components/parameters/ProjectId'
+      responses:
+        '200':
+          description: Project details returned
+          headers:
+            ETag:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProjectDetails'
+              example:
+                id: 5
+                name: Cyber Samurai 2077
+                fandom: Cyberpunk
+                character: V / Samurai
+                description: Detailed armor suit with LED integration
+                progress: 30
+                creationDate: "2026-11-10"
+                completionDate: "2027-04-01"
+                budget: 350.00
+                status: Active
+                isPublic: true
+                imageId: 2
+                userId: 1
+                ownerUsername: admin
+                ownerAvatarUrl: /uploads/img_avatar.png
+                partsCount: 2
+                references:
+                  - id: 1
+                    name: Armor Concept Art
+                    link: https://example.com/reference
+                    type: Costume
+                    images: []
+                hypermedia:
+                  imageUrl: /uploads/img_cover.png
+                  imageAlt: Armor cover
+                  self: /api/projects/5
+                  parts: /api/projects/5/parts
+                  gui: /projects/5
+        '304':
+          description: Not Modified (ETag matched)
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+    put:
+      tags: [Projects]
+      summary: Update Project
+      description: Updates a project. Allowed only for the project owner or an Admin (`403 Forbidden` otherwise).
+      operationId: updateProject
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      parameters:
+        - $ref: '#/components/parameters/ProjectId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProjectInputDto'
+            example:
+              name: Cyber Samurai 2077 (In Progress)
+              fandom: Cyberpunk
+              character: V / Samurai
+              description: Base foam cut, awaiting primer
+              progress: 45
+              creationDate: "2026-11-10T00:00:00"
+              completionDate: "2027-04-15T00:00:00"
+              budget: 380.00
+              status: Active
+              isPublic: true
+      responses:
+        '200':
+          description: Project updated
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: integer }
+                  message: { type: string }
+                  id: { type: integer }
+                  name: { type: string }
+                  statusValue: { type: string }
+                  progress: { type: integer }
+              example:
+                status: 200
+                message: Project updated successfully.
+                id: 5
+                name: Cyber Samurai 2077 (In Progress)
+                statusValue: Active
+                progress: 45
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+
+    delete:
+      tags: [Projects]
+      summary: Delete Project
+      description: Deletes a project and cascades to its parts, tasks, and references. Owner or Admin only.
+      operationId: deleteProject
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      parameters:
+        - $ref: '#/components/parameters/ProjectId'
+      responses:
+        '204':
+          description: Project deleted (No Content)
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  # ============================================================================
+  # PARTS (FLAT & HIERARCHICAL)
+  # ============================================================================
+  /api/parts:
+    get:
+      tags: [Parts]
+      summary: List Parts (Global or Filtered by projectId)
+      operationId: listParts
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+        - {}
+      parameters:
+        - name: projectId
+          in: query
+          schema: { type: integer }
+          example: 5
+        - name: search
+          in: query
+          schema: { type: string }
+          example: Chestplate
+        - name: type
+          in: query
+          schema: { type: string }
+          example: Prop
+        - name: page
+          in: query
+          schema: { type: integer, default: 1 }
+          example: 1
+        - name: pageSize
+          in: query
+          schema: { type: integer, default: 10 }
+          example: 10
+      responses:
+        '200':
+          description: Paginated list of parts
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaginatedPartsResponse'
+              example:
+                projectId: 5
+                page: 1
+                pageSize: 10
+                totalItems: 1
+                totalPages: 1
+                items:
+                  - id: 12
+                    projectId: 5
+                    name: Cybernetic Chestplate
+                    description: Front armor piece with magnet mounts
+                    price: 45.00
+                    time: 8.5
+                    progress: 20
+                    type: Prop
+                    imageId: null
+                    tasksCount: 2
+                    materials: []
+                    hypermedia:
+                      imageUrl: null
+                      self: /api/projects/5/parts/12
+                      project: /api/projects/5
+                      tasks: /api/projects/5/parts/12/tasks
+        '304':
+          description: Not Modified
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+    post:
+      tags: [Parts]
+      summary: Create Part (projectId in Body)
+      operationId: createPartFlat
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PartInputDto'
+            example:
+              name: Cybernetic Chestplate
+              description: Front armor piece with neodymium magnet mounts
+              price: 45.00
+              time: 8.5
+              progress: 20
+              type: Prop
+              projectId: 5
+              linkedMaterialIds: [3]
+      responses:
+        '201':
+          description: Part created
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: integer }
+                  id: { type: integer }
+                  projectId: { type: integer }
+                  name: { type: string }
+                  type: { type: string }
+                  progress: { type: integer }
+              example:
+                status: 201
+                id: 12
+                projectId: 5
+                name: Cybernetic Chestplate
+                type: Prop
+                progress: 20
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+
+  /api/projects/{projectId}/parts:
+    get:
+      tags: [Parts]
+      summary: List Parts for a Specific Project
+      operationId: listProjectParts
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+        - {}
+      parameters:
+        - $ref: '#/components/parameters/ProjectId'
+        - name: search
+          in: query
+          schema: { type: string }
+        - name: type
+          in: query
+          schema: { type: string }
+        - name: page
+          in: query
+          schema: { type: integer, default: 1 }
+        - name: pageSize
+          in: query
+          schema: { type: integer, default: 10 }
+      responses:
+        '200':
+          description: Paginated parts of the project
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaginatedPartsResponse'
+              example:
+                projectId: 5
+                page: 1
+                pageSize: 10
+                totalItems: 1
+                totalPages: 1
+                items:
+                  - id: 12
+                    projectId: 5
+                    name: Cybernetic Chestplate
+                    price: 45.00
+                    time: 8.5
+                    progress: 20
+                    type: Prop
+                    tasksCount: 2
+        '304':
+          description: Not Modified
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+    post:
+      tags: [Parts]
+      summary: Create Part Under a Project
+      operationId: createProjectPart
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      parameters:
+        - $ref: '#/components/parameters/ProjectId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PartInputDto'
+            example:
+              name: Cybernetic Chestplate
+              description: Front armor piece with neodymium magnet mounts
+              price: 45.00
+              time: 8.5
+              progress: 20
+              type: Prop
+              projectId: 5
+      responses:
+        '201':
+          description: Part created
+          content:
+            application/json:
+              example:
+                status: 201
+                id: 12
+                projectId: 5
+                name: Cybernetic Chestplate
+                type: Prop
+                progress: 20
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+
+  /api/parts/{partId}:
+    get:
+      tags: [Parts]
+      summary: Get Part by ID
+      operationId: getPartById
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+        - {}
+      parameters:
+        - $ref: '#/components/parameters/PartId'
+      responses:
+        '200':
+          description: Part details returned
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PartItem'
+              example:
+                id: 12
+                projectId: 5
+                name: Cybernetic Chestplate
+                description: Front armor piece
+                price: 45.00
+                time: 8.5
+                progress: 20
+                type: Prop
+                materials: []
+                hypermedia:
+                  self: /api/projects/5/parts/12
+                  project: /api/projects/5
+                  tasks: /api/projects/5/parts/12/tasks
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+    put:
+      tags: [Parts]
+      summary: Update Part by ID
+      operationId: updatePartById
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      parameters:
+        - $ref: '#/components/parameters/PartId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PartInputDto'
+            example:
+              name: Cybernetic Chestplate (Sanded)
+              description: Sanded to 600 grit, ready for acrylic primer
+              price: 50.00
+              time: 11.0
+              progress: 65
+              type: Prop
+              projectId: 5
+      responses:
+        '200':
+          description: Part updated
+          content:
+            application/json:
+              example:
+                status: 200
+                message: Part updated successfully.
+                id: 12
+                name: Cybernetic Chestplate (Sanded)
+                progress: 65
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+
+    delete:
+      tags: [Parts]
+      summary: Delete Part by ID
+      operationId: deletePartById
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      parameters:
+        - $ref: '#/components/parameters/PartId'
+      responses:
+        '204':
+          description: Part deleted
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/projects/{projectId}/parts/{partId}:
+    get:
+      tags: [Parts]
+      summary: Get Part by Project ID and Part ID
+      operationId: getProjectPartById
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+        - {}
+      parameters:
+        - $ref: '#/components/parameters/ProjectId'
+        - $ref: '#/components/parameters/PartId'
+      responses:
+        '200':
+          description: Part details returned
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PartItem'
+              example:
+                id: 12
+                projectId: 5
+                name: Cybernetic Chestplate
+                price: 45.00
+                time: 8.5
+                progress: 20
+                type: Prop
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+    put:
+      tags: [Parts]
+      summary: Update Part Under Project
+      operationId: updateProjectPartById
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      parameters:
+        - $ref: '#/components/parameters/ProjectId'
+        - $ref: '#/components/parameters/PartId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PartInputDto'
+            example:
+              name: Cybernetic Chestplate (Primed)
+              description: Applied 3 coats of plasti-dip
+              price: 55.00
+              time: 12.5
+              progress: 80
+              type: Prop
+              projectId: 5
+      responses:
+        '200':
+          description: Part updated
+          content:
+            application/json:
+              example:
+                status: 200
+                message: Part updated successfully.
+                id: 12
+                name: Cybernetic Chestplate (Primed)
+                progress: 80
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+
+    delete:
+      tags: [Parts]
+      summary: Delete Part Under Project
+      operationId: deleteProjectPartById
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      parameters:
+        - $ref: '#/components/parameters/ProjectId'
+        - $ref: '#/components/parameters/PartId'
+      responses:
+        '204':
+          description: Part deleted
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  # ============================================================================
+  # TASKS (FLAT & HIERARCHICAL)
+  # ============================================================================
+  /api/tasks:
+    get:
+      tags: [Tasks]
+      summary: List Tasks (Global or Filtered)
+      operationId: listTasks
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+        - {}
+      parameters:
+        - name: partId
+          in: query
+          schema: { type: integer }
+          example: 12
+        - name: search
+          in: query
+          schema: { type: string }
+          example: LED
+        - name: type
+          in: query
+          schema: { type: string }
+          example: Make
+        - name: completed
+          in: query
+          schema: { type: boolean }
+          example: false
+        - name: page
+          in: query
+          schema: { type: integer, default: 1 }
+          example: 1
+        - name: pageSize
+          in: query
+          schema: { type: integer, default: 10 }
+          example: 10
+      responses:
+        '200':
+          description: Paginated task list
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaginatedTasksResponse'
+              example:
+                projectId: null
+                partId: 12
+                page: 1
+                pageSize: 10
+                totalItems: 1
+                totalPages: 1
+                items:
+                  - id: 30
+                    partId: 12
+                    projectId: 5
+                    name: Solder LED diode strip
+                    description: Wire cyan LEDs to 9V battery case
+                    time: 2.5
+                    type: Make
+                    isCompleted: false
+                    completionDate: null
+                    hypermedia:
+                      self: /api/projects/5/parts/12/tasks/30
+                      part: /api/projects/5/parts/12
+                      project: /api/projects/5
+        '304':
+          description: Not Modified
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+    post:
+      tags: [Tasks]
+      summary: Create Task (partId in Body)
+      operationId: createTaskFlat
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TaskInputDto'
+            example:
+              name: Solder LED diode strip
+              description: Wire cyan LEDs to 9V battery case with latch switch
+              time: 2.5
+              completionDate: "2026-11-25T00:00:00"
+              type: Make
+              partId: 12
+      responses:
+        '201':
+          description: Task created
+          content:
+            application/json:
+              example:
+                status: 201
+                id: 30
+                partId: 12
+                projectId: 5
+                name: Solder LED diode strip
+                type: Make
+                time: 2.5
+                isCompleted: true
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+
+  /api/projects/{projectId}/parts/{partId}/tasks:
+    get:
+      tags: [Tasks]
+      summary: List Tasks for a Project Part
+      operationId: listPartTasks
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+        - {}
+      parameters:
+        - $ref: '#/components/parameters/ProjectId'
+        - $ref: '#/components/parameters/PartId'
+        - name: search
+          in: query
+          schema: { type: string }
+        - name: type
+          in: query
+          schema: { type: string }
+        - name: completed
+          in: query
+          schema: { type: boolean }
+        - name: page
+          in: query
+          schema: { type: integer, default: 1 }
+        - name: pageSize
+          in: query
+          schema: { type: integer, default: 10 }
+      responses:
+        '200':
+          description: Paginated tasks for the part
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaginatedTasksResponse'
+              example:
+                projectId: 5
+                partId: 12
+                page: 1
+                pageSize: 10
+                totalItems: 1
+                totalPages: 1
+                items:
+                  - id: 30
+                    partId: 12
+                    projectId: 5
+                    name: Solder LED diode strip
+                    time: 2.5
+                    type: Make
+                    isCompleted: false
+        '304':
+          description: Not Modified
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+    post:
+      tags: [Tasks]
+      summary: Create Task Under a Project Part
+      operationId: createPartTask
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      parameters:
+        - $ref: '#/components/parameters/ProjectId'
+        - $ref: '#/components/parameters/PartId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TaskInputDto'
+            example:
+              name: Solder LED diode strip
+              description: Wire cyan LEDs to 9V battery case
+              time: 2.5
+              type: Make
+              partId: 12
+      responses:
+        '201':
+          description: Task created
+          content:
+            application/json:
+              example:
+                status: 201
+                id: 30
+                partId: 12
+                projectId: 5
+                name: Solder LED diode strip
+                type: Make
+                time: 2.5
+                isCompleted: false
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+
+  /api/tasks/{taskId}:
+    get:
+      tags: [Tasks]
+      summary: Get Task by ID
+      operationId: getTaskById
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+        - {}
+      parameters:
+        - $ref: '#/components/parameters/TaskId'
+      responses:
+        '200':
+          description: Task details returned
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskItem'
+              example:
+                id: 30
+                partId: 12
+                projectId: 5
+                name: Solder LED diode strip
+                description: Wire cyan LEDs to 9V battery case
+                time: 2.5
+                type: Make
+                isCompleted: false
+                completionDate: null
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+    put:
+      tags: [Tasks]
+      summary: Update Task by ID
+      operationId: updateTaskById
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      parameters:
+        - $ref: '#/components/parameters/TaskId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TaskInputDto'
+            example:
+              name: Solder LED diode strip (Tested)
+              description: Circuits soldered, heat shrunk, and tested with battery
+              time: 3.0
+              completionDate: "2026-11-24T00:00:00"
+              type: Make
+              partId: 12
+      responses:
+        '200':
+          description: Task updated
+          content:
+            application/json:
+              example:
+                status: 200
+                message: Task updated successfully.
+                id: 30
+                name: Solder LED diode strip (Tested)
+                isCompleted: true
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+
+    delete:
+      tags: [Tasks]
+      summary: Delete Task by ID
+      operationId: deleteTaskById
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      parameters:
+        - $ref: '#/components/parameters/TaskId'
+      responses:
+        '204':
+          description: Task deleted
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/projects/{projectId}/parts/{partId}/tasks/{taskId}:
+    get:
+      tags: [Tasks]
+      summary: Get Task (Hierarchical Route)
+      operationId: getPartTaskById
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+        - {}
+      parameters:
+        - $ref: '#/components/parameters/ProjectId'
+        - $ref: '#/components/parameters/PartId'
+        - $ref: '#/components/parameters/TaskId'
+      responses:
+        '200':
+          description: Task details returned
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskItem'
+              example:
+                id: 30
+                partId: 12
+                projectId: 5
+                name: Solder LED diode strip
+                time: 2.5
+                type: Make
+                isCompleted: false
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+    put:
+      tags: [Tasks]
+      summary: Update Task (Hierarchical Route)
+      operationId: updatePartTaskById
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      parameters:
+        - $ref: '#/components/parameters/ProjectId'
+        - $ref: '#/components/parameters/PartId'
+        - $ref: '#/components/parameters/TaskId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TaskInputDto'
+            example:
+              name: Solder LED diode strip (Done)
+              time: 3.0
+              completionDate: "2026-11-24T00:00:00"
+              type: Make
+              partId: 12
+      responses:
+        '200':
+          description: Task updated
+          content:
+            application/json:
+              example:
+                status: 200
+                message: Task updated successfully.
+                id: 30
+                name: Solder LED diode strip (Done)
+                isCompleted: true
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+
+    delete:
+      tags: [Tasks]
+      summary: Delete Task (Hierarchical Route)
+      operationId: deletePartTaskById
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      parameters:
+        - $ref: '#/components/parameters/ProjectId'
+        - $ref: '#/components/parameters/PartId'
+        - $ref: '#/components/parameters/TaskId'
+      responses:
+        '204':
+          description: Task deleted
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  # ============================================================================
+  # REFERENCES
+  # ============================================================================
+  /api/projects/{projectId}/references:
+    post:
+      tags: [References]
+      summary: Add Reference Link/Image to Project
+      operationId: createReference
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      parameters:
+        - $ref: '#/components/parameters/ProjectId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReferenceInputDto'
+            example:
+              name: Armor Concept Art
+              link: https://example.com/concept-sheet
+              type: Costume
+              imageId: 8
+      responses:
+        '201':
+          description: Reference created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReferenceResponse'
+              example:
+                status: 201
+                id: 9
+                projectId: 5
+                name: Armor Concept Art
+                link: https://example.com/concept-sheet
+                type: Costume
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+
+  /api/projects/{projectId}/references/{refId}:
+    delete:
+      tags: [References]
+      summary: Delete Project Reference
+      operationId: deleteReference
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      parameters:
+        - $ref: '#/components/parameters/ProjectId'
+        - name: refId
+          in: path
+          required: true
+          schema: { type: integer }
+          example: 9
+      responses:
+        '204':
+          description: Reference deleted
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  # ============================================================================
+  # WORKSHOP — TOOLS
+  # ============================================================================
+  /api/tools:
+    get:
+      tags: [Workshop - Tools]
+      summary: List Workshop Tools
+      description: Returns the authenticated member's tools, or all tools for an Admin.
+      operationId: listTools
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      parameters:
+        - name: search
+          in: query
+          schema: { type: string }
+          example: Heat
+        - name: type
+          in: query
+          schema: { type: string }
+          example: Burning
+      responses:
+        '200':
+          description: Array of tools
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/ToolItem'
+              example:
+                - id: 4
+                  name: Heat Gun Pro
+                  description: Dual-temp EVA foam heat gun
+                  price: 35.50
+                  toolType: Burning
+                  imageId: null
+                  userId: 1
+                  imageUrl: null
+                  imageAlt: null
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+    post:
+      tags: [Workshop - Tools]
+      summary: Create Workshop Tool
+      operationId: createTool
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ToolInputDto'
+            example:
+              name: Heat Gun Pro
+              description: Dual-temp EVA foam heat gun
+              price: 35.50
+              toolType: Burning
+      responses:
+        '201':
+          description: Tool created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ToolItem'
+              example:
+                status: 201
+                id: 4
+                name: Heat Gun Pro
+                description: Dual-temp EVA foam heat gun
+                price: 35.50
+                toolType: Burning
+                imageId: null
+                userId: 1
+                imageUrl: null
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+
+  /api/tools/{toolId}:
+    get:
+      tags: [Workshop - Tools]
+      summary: Get Tool by ID
+      operationId: getToolById
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      parameters:
+        - $ref: '#/components/parameters/ToolId'
+      responses:
+        '200':
+          description: Tool details
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ToolItem'
+              example:
+                id: 4
+                name: Heat Gun Pro
+                description: Dual-temp EVA foam heat gun
+                price: 35.50
+                toolType: Burning
+                userId: 1
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+    put:
+      tags: [Workshop - Tools]
+      summary: Update Tool
+      operationId: updateTool
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      parameters:
+        - $ref: '#/components/parameters/ToolId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ToolInputDto'
+            example:
+              name: Heat Gun Pro v2
+              description: Includes 4 shaping nozzles
+              price: 42.00
+              toolType: Burning
+      responses:
+        '200':
+          description: Tool updated
+          content:
+            application/json:
+              example:
+                status: 200
+                message: Tool updated.
+                id: 4
+                name: Heat Gun Pro v2
+                toolType: Burning
+                price: 42.00
+                imageId: null
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+
+    delete:
+      tags: [Workshop - Tools]
+      summary: Delete Tool
+      operationId: deleteTool
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      parameters:
+        - $ref: '#/components/parameters/ToolId'
+      responses:
+        '204':
+          description: Tool deleted
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  # ============================================================================
+  # WORKSHOP — MATERIALS
+  # ============================================================================
+  /api/materials:
+    get:
+      tags: [Workshop - Materials]
+      summary: List Workshop Materials
+      description: Returns materials owned by the authenticated member, or all materials for an Admin.
+      operationId: listMaterials
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      parameters:
+        - name: search
+          in: query
+          schema: { type: string }
+          example: EVA
+        - name: type
+          in: query
+          schema: { type: string }
+          example: Craft
+      responses:
+        '200':
+          description: Array of materials
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/MaterialItem'
+              example:
+                - id: 7
+                  name: EVA Foam 5mm
+                  description: High-density cosplay foam
+                  price: 18.00
+                  amount: 2
+                  source: Local craft shop
+                  buyDate: "2026-12-01"
+                  materialType: Craft
+                  imageId: null
+                  imageUrl: null
+                  imageAlt: null
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+    post:
+      tags: [Workshop - Materials]
+      summary: Create Workshop Material
+      operationId: createMaterial
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MaterialInputDto'
+            example:
+              name: EVA Foam 5mm
+              description: High-density cosplay foam
+              price: 18.00
+              amount: 2
+              source: Local craft shop
+              buyDate: "2026-12-01T00:00:00"
+              materialType: Craft
+      responses:
+        '201':
+          description: Material created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MaterialItem'
+              example:
+                status: 201
+                id: 7
+                name: EVA Foam 5mm
+                description: High-density cosplay foam
+                price: 18.00
+                amount: 2
+                source: Local craft shop
+                buyDate: "2026-12-01"
+                materialType: Craft
+                imageId: null
+                imageUrl: null
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+
+  /api/materials/{materialId}:
+    get:
+      tags: [Workshop - Materials]
+      summary: Get Material by ID
+      operationId: getMaterialById
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      parameters:
+        - $ref: '#/components/parameters/MaterialId'
+      responses:
+        '200':
+          description: Material details
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MaterialItem'
+              example:
+                id: 7
+                name: EVA Foam 5mm
+                price: 18.00
+                amount: 2
+                materialType: Craft
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+    put:
+      tags: [Workshop - Materials]
+      summary: Update Material
+      operationId: updateMaterial
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      parameters:
+        - $ref: '#/components/parameters/MaterialId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MaterialInputDto'
+            example:
+              name: EVA Foam 5mm XL
+              description: High-density foam sheet
+              price: 22.00
+              amount: 3
+              source: Local craft shop
+              materialType: Craft
+      responses:
+        '200':
+          description: Material updated
+          content:
+            application/json:
+              example:
+                status: 200
+                message: Material updated.
+                id: 7
+                name: EVA Foam 5mm XL
+                materialType: Craft
+                price: 22.00
+                amount: 3
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+
+    delete:
+      tags: [Workshop - Materials]
+      summary: Delete Material
+      operationId: deleteMaterial
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      parameters:
+        - $ref: '#/components/parameters/MaterialId'
+      responses:
+        '204':
+          description: Material deleted
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  # ============================================================================
+  # DASHBOARD
+  # ============================================================================
+  /api/dashboard:
+    get:
+      tags: [Dashboard]
+      summary: Get Current User Composite Dashboard
+      operationId: getCurrentDashboard
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      responses:
+        '200':
+          description: Composite dashboard metrics and summaries
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DashboardResponse'
+              example:
+                user:
+                  id: 1
+                  username: admin
+                  role: Admin
+                  language: English
+                  currency: EUR
+                  avatarUrl: /uploads/img_avatar.png
+                metrics:
+                  totalProjects: 3
+                  activeProjects: 1
+                  completedProjects: 1
+                  totalParts: 8
+                  totalTasks: 15
+                  completedTasks: 9
+                  totalPlannedBudget: 820.00
+                  totalPartsSpend: 215.50
+                  totalToolsInvestment: 120.00
+                  totalHoursSpent: 64.5
+                projects: []
+                tools: []
+                materialsCount: 5
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/dashboard/{userId}:
+    get:
+      tags: [Dashboard]
+      summary: Get Specific User Dashboard (Owner or Admin)
+      description: Allows viewing another user's dashboard only if authenticated as `Admin` (`403 Forbidden` for regular members).
+      operationId: getUserDashboardById
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      parameters:
+        - name: userId
+          in: path
+          required: true
+          schema: { type: integer }
+          example: 1
+      responses:
+        '200':
+          description: Target user composite dashboard
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DashboardResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  # ============================================================================
+  # LOOKUPS
+  # ============================================================================
+  /api/lookups:
+    get:
+      tags: [Lookups]
+      summary: Get All Taxonomy Lookup Lists
+      description: Public endpoint returning allowed values for project statuses, part/task/tool/material/reference types, languages, and currencies.
+      operationId: getLookups
+      responses:
+        '200':
+          description: Lookup dictionaries returned
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LookupsResponse'
+              example:
+                taskTypes: ["Buy", "Make", "Order", "Photograph", "Research", "Test"]
+                projectStatuses: ["Abandoned", "Active", "Completed", "Planned"]
+                toolTypes: ["Burning", "Cutting", "Lighting", "Makeup", "Marking", "Measurement", "Other", "Pressing", "Styling"]
+                referenceTypes: ["Accessories", "Character", "Costume", "Makeup", "Other", "Prop", "Wig"]
+                materialTypes: ["Craft", "Electronics", "Fabric", "Glue", "Hardware", "Other", "Paint", "Paper", "Plastic", "Resin", "Wire", "Wood"]
+                partTypes: ["Accessory", "Gloves", "Jewelry", "Other", "Outfit", "Prop", "Shoes", "Weapon", "Wig"]
+                languages:
+                  - { code: English, name: English }
+                  - { code: Lithuanian, name: Lithuanian }
+                currencies:
+                  - { code: EUR, name: Euro }
+                  - { code: USD, name: US Dollar }
+
+  /api/lookups/{category}:
+    post:
+      tags: [Lookups]
+      summary: Add Lookup Category Value (Admin Only)
+      description: Extends one of the lookup tables (`tasktype`, `projectstatus`, `tooltype`, `referencetype`, `materialtype`, `parttype`). Restricted to Administrators (`403 Forbidden` for Members).
+      operationId: addLookupValue
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      parameters:
+        - name: category
+          in: path
+          required: true
+          schema:
+            type: string
+            enum: [tasktype, projectstatus, tooltype, referencetype, materialtype, parttype]
+          example: tasktype
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LookupInputDto'
+            example:
+              name: 3D Printing
+      responses:
+        '201':
+          description: Lookup value added
+          content:
+            application/json:
+              example:
+                status: 201
+                category: tasktype
+                name: 3D Printing
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+
+  # ============================================================================
+  # MEDIA
+  # ============================================================================
+  /api/images:
+    post:
+      tags: [Media]
+      summary: Upload Image File
+      description: Uploads an image (`jpg`, `jpeg`, `png`, `webp`, `gif`, `bmp`, `svg`) via `multipart/form-data`, generates a randomized SHA-256 filename, saves it to storage, and creates an `Image` DB record.
+      operationId: uploadImage
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file:
+                  type: string
+                  format: binary
+                altText:
+                  type: string
+                  example: Cosplay armor progress photo
+      responses:
+        '201':
+          description: Image uploaded successfully
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UploadedImageResponse'
+              example:
+                status: 201
+                id: 14
+                filePath: /uploads/img_02d1cef600fcd20c271b40dbf31cd662.png
+                altText: Cosplay armor progress photo
+                uploadDate: "2026-12-14T00:00:00Z"
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+
+  # ============================================================================
+  # ADMIN
+  # ============================================================================
+  /api/admin/users:
+    get:
+      tags: [Admin]
+      summary: List All Registered Users (Admin Only)
+      operationId: adminListUsers
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      responses:
+        '200':
+          description: List of all users
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/AdminUserItem'
+              example:
+                - id: 1
+                  username: admin
+                  email: admin@cosplabuilder.local
+                  role: Admin
+                  type: 1
+                  language: English
+                  currency: EUR
+                  avatarUrl: /uploads/img_avatar.png
+                - id: 2
+                  username: new_tester
+                  email: tester@cosplay.test
+                  role: Member
+                  type: 0
+                  language: English
+                  currency: EUR
+                  avatarUrl: null
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /api/admin/users/{targetUserId}/promote:
+    post:
+      tags: [Admin]
+      summary: Promote Member to Administrator (Admin Only)
+      operationId: adminPromoteUser
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      parameters:
+        - name: targetUserId
+          in: path
+          required: true
+          schema: { type: integer }
+          example: 2
+      responses:
+        '200':
+          description: User promoted to Administrator
+          content:
+            application/json:
+              example:
+                status: 200
+                message: "Promoted 'new_tester' to Administrator."
+                user:
+                  id: 2
+                  username: new_tester
+                  email: tester@cosplay.test
+                  role: Admin
+                  language: English
+                  currency: EUR
+                  avatarUrl: null
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  # ============================================================================
+  # DIAGNOSTICS
+  # ============================================================================
+  /api/status/{code}:
+    get:
+      tags: [Diagnostics]
+      summary: Standardized HTTP Status Code Verification
+      description: Returns the requested HTTP status code (`200`, `201`, `204`, `302`, `304`, `400`, `401`, `403`, `404`, `405`, `408`, `409`, `422`) with a descriptive payload for testing API error handling.
+      operationId: verifyStatusCode
+      parameters:
+        - name: code
+          in: path
+          required: true
+          schema:
+            type: integer
+            enum: [200, 201, 204, 302, 304, 400, 401, 403, 404, 405, 408, 409, 422]
+          example: 200
+      responses:
+        '200':
+          description: 200 OK
+          content:
+            application/json:
+              example: { status: 200, title: "200 OK", description: "Standard successful GET/PUT response." }
+        '201':
+          description: 201 Created
+          content:
+            application/json:
+              example: { status: 201, title: "201 Created", description: "Resource created successfully with Location header." }
+        '204':
+          description: 204 No Content
+        '302':
+          description: 302 Found (Redirect to `/projects`)
+        '304':
+          description: 304 Not Modified
+        '400':
+          description: 400 Bad Request
+          content:
+            application/json:
+              example: { status: 400, title: "400 Bad Request", description: "Invalid query parameter or malformed request syntax." }
+        '401':
+          description: 401 Unauthorized
+          content:
+            application/json:
+              example: { status: 401, error: "401 Unauthorized", description: "Authentication required." }
+        '403':
+          description: 403 Forbidden
+          content:
+            application/json:
+              example: { status: 403, title: "403 Forbidden", description: "Insufficient permissions for this resource." }
+        '404':
+          description: 404 Not Found
+          content:
+            application/json:
+              example: { status: 404, title: "404 Not Found", description: "Requested resource does not exist." }
+        '405':
+          description: 405 Method Not Allowed
+          content:
+            application/json:
+              example: { status: 405, title: "405 Method Not Allowed", description: "HTTP verb is not supported on this URL." }
+        '408':
+          description: 408 Request Timeout
+          content:
+            application/json:
+              example: { status: 408, title: "408 Request Timeout", description: "The operation exceeded the configured timeout window." }
+        '409':
+          description: 409 Conflict
+          content:
+            application/json:
+              example: { status: 409, title: "409 Conflict", description: "Duplicate resource name, username/email, or state conflict." }
+        '422':
+          description: 422 Unprocessable Entity
+          content:
+            application/json:
+              example: { status: 422, title: "422 Unprocessable Entity", description: "Validation error on submitted fields." }
+
+# ==============================================================================
+# COMPONENTS
+# ==============================================================================
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: "Short-lived (10-min) HS256 JWT passed in `Authorization: Bearer <token>`"
+    cookieAuth:
+      type: apiKey
+      in: cookie
+      name: Cosplabuilder.AccessToken
+      description: HttpOnly + Secure + SameSite=Lax access token cookie for browser sessions
+    basicAuth:
+      type: http
+      scheme: basic
+      description: Confidential OAuth 2.0 client credentials (`client_id:client_secret`)
+
+  parameters:
+    ProjectId:
+      name: projectId
+      in: path
+      required: true
+      schema:
+        type: integer
+        minimum: 1
+      example: 5
+    PartId:
+      name: partId
+      in: path
+      required: true
+      schema:
+        type: integer
+        minimum: 1
+      example: 12
+    TaskId:
+      name: taskId
+      in: path
+      required: true
+      schema:
+        type: integer
+        minimum: 1
+      example: 30
+    ToolId:
+      name: toolId
+      in: path
+      required: true
+      schema:
+        type: integer
+        minimum: 1
+      example: 4
+    MaterialId:
+      name: materialId
+      in: path
+      required: true
+      schema:
+        type: integer
+        minimum: 1
+      example: 7
+
+  responses:
+    BadRequest:
+      description: 400 Bad Request — invalid parameters or malformed request body
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            status: 400
+            error: Bad Request
+            message: Request body is required or ID parameter is invalid.
+    Unauthorized:
+      description: 401 Unauthorized — missing, expired, or invalid JWT access token
+      headers:
+        WWW-Authenticate:
+          schema:
+            type: string
+          example: 'Bearer realm="Cosplabuilder", error="invalid_token"'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            status: 401
+            error: invalid_token
+            error_description: The access token is missing, expired, or invalid.
+    Forbidden:
+      description: 403 Forbidden — authenticated user lacks required role or resource ownership
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            status: 403
+            error: Forbidden
+            message: You do not have permission to access or modify this resource.
+    NotFound:
+      description: 404 Not Found — requested entity does not exist
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            status: 404
+            error: Not Found
+            message: Requested resource was not found.
+    Conflict:
+      description: 409 Conflict — duplicate resource name or state conflict
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            status: 409
+            error: Conflict
+            message: A resource with this identifier or name already exists.
+    UnprocessableEntity:
+      description: 422 Unprocessable Entity — domain validation error
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            status: 422
+            error: Unprocessable Entity
+            message: Validation failed for one or more fields.
+    OAuthBadRequest:
+      description: 400 Bad Request — RFC 6749 OAuth 2.0 error
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/OAuthErrorResponse'
+          example:
+            error: invalid_request
+            error_description: Missing or invalid required OAuth parameter.
+    OAuthInvalidClient:
+      description: 401 Unauthorized — invalid or inactive OAuth 2.0 client credentials
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/OAuthErrorResponse'
+          example:
+            error: invalid_client
+            error_description: "Client authentication failed: invalid client credentials."
+
+  schemas:
+    ErrorResponse:
+      type: object
+      properties:
+        status:
+          type: integer
+        error:
+          type: string
+        message:
+          type: string
+        error_description:
+          type: string
+
+    OAuthErrorResponse:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: string
+        error_description:
+          type: string
+        error_uri:
+          type: string
+
+    DiscoveryMetadataResponse:
+      type: object
+      properties:
+        issuer: { type: string }
+        authorization_endpoint: { type: string, format: uri }
+        token_endpoint: { type: string, format: uri }
+        revocation_endpoint: { type: string, format: uri }
+        introspection_endpoint: { type: string, format: uri }
+        registration_endpoint: { type: string, format: uri }
+        response_types_supported:
+          type: array
+          items: { type: string }
+        grant_types_supported:
+          type: array
+          items: { type: string }
+        token_endpoint_auth_methods_supported:
+          type: array
+          items: { type: string }
+        code_challenge_methods_supported:
+          type: array
+          items: { type: string }
+        scopes_supported:
+          type: array
+          items: { type: string }
+        external_providers_supported:
+          type: array
+          items: { type: string }
+
+    OAuthTokenRequest:
+      type: object
+      required: [grant_type]
+      properties:
+        grant_type:
+          type: string
+          enum: [password, refresh_token, authorization_code, client_credentials, external_token]
+        client_id: { type: string }
+        client_secret: { type: string }
+        username: { type: string }
+        password: { type: string, format: password }
+        refresh_token: { type: string }
+        code: { type: string }
+        redirect_uri: { type: string, format: uri }
+        code_verifier: { type: string }
+        scope: { type: string }
+        provider: { type: string, enum: [google, discord] }
+        external_token: { type: string }
+
+    OAuthRevokeRequest:
+      type: object
+      required: [token]
+      properties:
+        token: { type: string }
+        token_type_hint:
+          type: string
+          enum: [refresh_token, access_token]
+        client_id: { type: string }
+        client_secret: { type: string }
+
+    IntrospectResponse:
+      type: object
+      required: [active]
+      properties:
+        active: { type: boolean }
+        token_type: { type: string }
+        sub: { type: string }
+        username: { type: string }
+        role: { type: string }
+        scope: { type: string }
+        client_id: { type: string }
+        jti: { type: string }
+        exp:
+          oneOf:
+            - type: string
+            - type: integer
+
+    OAuthUserSummary:
+      type: object
+      properties:
+        id: { type: integer }
+        username: { type: string }
+        email: { type: string, format: email }
+        role: { type: string, enum: [Member, Admin] }
+        language: { type: string }
+        currency: { type: string }
+        avatarUrl: { type: string, nullable: true }
+
+    OAuthTokenResponse:
+      type: object
+      required: [access_token, token_type, expires_in, scope]
+      properties:
+        access_token: { type: string }
+        token_type: { type: string, example: Bearer }
+        expires_in: { type: integer, example: 600 }
+        refresh_token: { type: string, nullable: true }
+        scope: { type: string }
+        user:
+          $ref: '#/components/schemas/OAuthUserSummary'
+
+    ApiRegisterRequest:
+      type: object
+      required: [username, email, password]
+      properties:
+        username: { type: string, minLength: 3, maxLength: 32 }
+        email: { type: string, format: email }
+        password: { type: string, format: password, minLength: 6 }
+        confirmPassword: { type: string, format: password }
+        language: { type: string, default: English }
+        currency: { type: string, default: EUR }
+        clientId: { type: string, default: cosplabuilder-mobile }
+
+    ApiLoginRequest:
+      type: object
+      required: [usernameOrEmail, password]
+      properties:
+        usernameOrEmail: { type: string }
+        password: { type: string, format: password }
+        clientId: { type: string, default: cosplabuilder-mobile }
+        scope: { type: string }
+
+    ApiRefreshRequest:
+      type: object
+      properties:
+        refresh_token: { type: string }
+        client_id: { type: string, default: cosplabuilder-mobile }
+        scope: { type: string }
+
+    ApiLogoutRequest:
+      type: object
+      properties:
+        refresh_token: { type: string }
+        revoke_all: { type: boolean, default: false }
+
+    ExternalAuthRequest:
+      type: object
+      required: [token]
+      properties:
+        provider: { type: string, enum: [google, discord] }
+        token: { type: string }
+        client_id: { type: string, default: cosplabuilder-mobile }
+        scope: { type: string }
+
+    ApiPreferencesDto:
+      type: object
+      properties:
+        language: { type: string }
+        currency: { type: string }
+        newPassword: { type: string, format: password, minLength: 6 }
+        imageId: { type: integer }
+
+    MeResponse:
+      type: object
+      properties:
+        id: { type: integer }
+        username: { type: string }
+        email: { type: string }
+        role: { type: string }
+        userType: { type: integer }
+        language: { type: string }
+        currency: { type: string }
+        avatarUrl: { type: string, nullable: true }
+        token:
+          type: object
+          properties:
+            jti: { type: string, nullable: true }
+            expiresAtUtc: { type: string, format: date-time, nullable: true }
+            scopes:
+              type: array
+              items: { type: string }
+            clientId: { type: string, nullable: true }
+            authProvider: { type: string }
+
+    ProjectInputDto:
+      type: object
+      required: [name]
+      properties:
+        name: { type: string, maxLength: 127 }
+        fandom: { type: string, nullable: true }
+        character: { type: string, nullable: true }
+        description: { type: string, nullable: true }
+        progress: { type: integer, minimum: 0, maximum: 100, default: 0 }
+        creationDate: { type: string, format: date-time, nullable: true }
+        completionDate: { type: string, format: date-time, nullable: true }
+        budget: { type: number, minimum: 0, nullable: true }
+        status: { type: string, default: Planned }
+        isPublic: { type: boolean, default: false }
+        imageId: { type: integer, nullable: true }
+
+    ProjectItem:
+      type: object
+      properties:
+        id: { type: integer }
+        name: { type: string }
+        fandom: { type: string, nullable: true }
+        character: { type: string, nullable: true }
+        description: { type: string, nullable: true }
+        progress: { type: integer }
+        creationDate: { type: string, format: date }
+        completionDate: { type: string, format: date, nullable: true }
+        budget: { type: number, nullable: true }
+        status: { type: string }
+        isPublic: { type: boolean }
+        imageId: { type: integer, nullable: true }
+        userId: { type: integer }
+        ownerUsername: { type: string, nullable: true }
+        ownerAvatarUrl: { type: string, nullable: true }
+        partsCount: { type: integer }
+        hypermedia: { type: object }
+
+    ProjectDetails:
+      allOf:
+        - $ref: '#/components/schemas/ProjectItem'
+        - type: object
+          properties:
+            references:
+              type: array
+              items:
+                type: object
+                properties:
+                  id: { type: integer }
+                  name: { type: string }
+                  link: { type: string, nullable: true }
+                  type: { type: string }
+                  images:
+                    type: array
+                    items: { type: object }
+
+    PaginatedProjectsResponse:
+      type: object
+      properties:
+        page: { type: integer }
+        pageSize: { type: integer }
+        totalItems: { type: integer }
+        totalPages: { type: integer }
+        filters: { type: object }
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/ProjectItem'
+
+    PartInputDto:
+      type: object
+      required: [name]
+      properties:
+        name: { type: string }
+        description: { type: string, nullable: true }
+        price: { type: number, minimum: 0, default: 0 }
+        time: { type: number, minimum: 0, default: 0 }
+        progress: { type: integer, minimum: 0, maximum: 100, default: 0 }
+        type: { type: string, default: Other }
+        imageId: { type: integer, nullable: true }
+        projectId: { type: integer }
+        linkedMaterialIds:
+          type: array
+          items: { type: integer }
+
+    PartItem:
+      type: object
+      properties:
+        id: { type: integer }
+        projectId: { type: integer }
+        name: { type: string }
+        description: { type: string, nullable: true }
+        price: { type: number }
+        time: { type: number }
+        progress: { type: integer }
+        type: { type: string }
+        imageId: { type: integer, nullable: true }
+        tasksCount: { type: integer }
+        materials:
+          type: array
+          items: { type: object }
+        hypermedia: { type: object }
+
+    PaginatedPartsResponse:
+      type: object
+      properties:
+        projectId: { type: integer, nullable: true }
+        page: { type: integer }
+        pageSize: { type: integer }
+        totalItems: { type: integer }
+        totalPages: { type: integer }
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/PartItem'
+
+    TaskInputDto:
+      type: object
+      required: [name]
+      properties:
+        name: { type: string }
+        description: { type: string, nullable: true }
+        time: { type: number, minimum: 0, default: 0 }
+        completionDate: { type: string, format: date-time, nullable: true }
+        type: { type: string, default: Make }
+        partId: { type: integer }
+
+    TaskItem:
+      type: object
+      properties:
+        id: { type: integer }
+        partId: { type: integer }
+        projectId: { type: integer, nullable: true }
+        name: { type: string }
+        description: { type: string, nullable: true }
+        time: { type: number }
+        type: { type: string }
+        isCompleted: { type: boolean }
+        completionDate: { type: string, format: date, nullable: true }
+        hypermedia: { type: object }
+
+    PaginatedTasksResponse:
+      type: object
+      properties:
+        projectId: { type: integer, nullable: true }
+        partId: { type: integer, nullable: true }
+        page: { type: integer }
+        pageSize: { type: integer }
+        totalItems: { type: integer }
+        totalPages: { type: integer }
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/TaskItem'
+
+    ReferenceInputDto:
+      type: object
+      required: [name]
+      properties:
+        name: { type: string, maxLength: 127 }
+        link: { type: string, nullable: true }
+        type: { type: string, default: Other }
+        projectId: { type: integer }
+        imageId: { type: integer, nullable: true }
+
+    ReferenceResponse:
+      type: object
+      properties:
+        status: { type: integer }
+        id: { type: integer }
+        projectId: { type: integer }
+        name: { type: string }
+        link: { type: string, nullable: true }
+        type: { type: string }
+
+    ToolInputDto:
+      type: object
+      required: [name]
+      properties:
+        name: { type: string, maxLength: 127 }
+        description: { type: string, nullable: true }
+        price: { type: number, minimum: 0, default: 0 }
+        toolType: { type: string, default: Other }
+        imageId: { type: integer, nullable: true }
+
+    ToolItem:
+      type: object
+      properties:
+        id: { type: integer }
+        name: { type: string }
+        description: { type: string, nullable: true }
+        price: { type: number }
+        toolType: { type: string }
+        imageId: { type: integer, nullable: true }
+        userId: { type: integer }
+        imageUrl: { type: string, nullable: true }
+        imageAlt: { type: string, nullable: true }
+
+    MaterialInputDto:
+      type: object
+      required: [name]
+      properties:
+        name: { type: string, maxLength: 127 }
+        description: { type: string, nullable: true }
+        price: { type: number, minimum: 0, default: 0 }
+        amount: { type: number, minimum: 0, default: 0 }
+        source: { type: string, nullable: true }
+        buyDate: { type: string, format: date-time, nullable: true }
+        materialType: { type: string, default: Other }
+        imageId: { type: integer, nullable: true }
+
+    MaterialItem:
+      type: object
+      properties:
+        id: { type: integer }
+        name: { type: string }
+        description: { type: string, nullable: true }
+        price: { type: number }
+        amount: { type: number }
+        source: { type: string, nullable: true }
+        buyDate: { type: string, format: date, nullable: true }
+        materialType: { type: string }
+        imageId: { type: integer, nullable: true }
+        imageUrl: { type: string, nullable: true }
+        imageAlt: { type: string, nullable: true }
+
+    LookupInputDto:
+      type: object
+      required: [name]
+      properties:
+        code: { type: string, nullable: true }
+        name: { type: string }
+
+    LookupsResponse:
+      type: object
+      properties:
+        taskTypes:
+          type: array
+          items: { type: string }
+        projectStatuses:
+          type: array
+          items: { type: string }
+        toolTypes:
+          type: array
+          items: { type: string }
+        referenceTypes:
+          type: array
+          items: { type: string }
+        materialTypes:
+          type: array
+          items: { type: string }
+        partTypes:
+          type: array
+          items: { type: string }
+        languages:
+          type: array
+          items:
+            type: object
+            properties:
+              code: { type: string }
+              name: { type: string }
+        currencies:
+          type: array
+          items:
+            type: object
+            properties:
+              code: { type: string }
+              name: { type: string }
+
+    DashboardResponse:
+      type: object
+      properties:
+        user: { type: object }
+        metrics: { type: object }
+        projects:
+          type: array
+          items: { type: object }
+        tools:
+          type: array
+          items: { type: object }
+        materialsCount: { type: integer }
+
+    UploadedImageResponse:
+      type: object
+      properties:
+        status: { type: integer }
+        id: { type: integer }
+        filePath: { type: string }
+        altText: { type: string, nullable: true }
+        uploadDate: { type: string, format: date-time }
+
+    AdminUserItem:
+      type: object
+      properties:
+        id: { type: integer }
+        username: { type: string }
+        email: { type: string }
+        role: { type: string }
+        type: { type: integer }
+        language: { type: string }
+        currency: { type: string }
+        avatarUrl: { type: string, nullable: true }

@@ -79,51 +79,21 @@ builder.Services.AddAuthentication(options =>
 
             return Task.CompletedTask;
         },
-        OnTokenValidated = async context =>
+        OnTokenValidated = context =>
         {
-            var oauthService = context.HttpContext.RequestServices.GetRequiredService<OAuthTokenService>();
-            var db = context.HttpContext.RequestServices.GetRequiredService<AppDBContext>();
-
-            string? jti = context.Principal?.FindFirstValue(JwtRegisteredClaimNames.Jti)
-                ?? context.Principal?.FindFirstValue("jti");
-
-            if (string.IsNullOrWhiteSpace(jti) || await oauthService.IsAccessTokenRevokedAsync(jti))
-            {
-                context.Fail("Access token has been revoked.");
-                return;
-            }
-
+            // Access tokens are fully stateless (10-min lifetime): no DB lookup or revocation check
+            // is performed per request. Signature, issuer, audience, and lifetime are validated above.
             string? sub = context.Principal?.FindFirstValue(JwtRegisteredClaimNames.Sub)
                 ?? context.Principal?.FindFirstValue("sub");
 
-            if (!string.IsNullOrWhiteSpace(sub) && !sub.StartsWith("client:", StringComparison.Ordinal))
+            if (!string.IsNullOrWhiteSpace(sub) &&
+                !sub.StartsWith("client:", StringComparison.Ordinal) &&
+                !int.TryParse(sub, out _))
             {
-                if (!int.TryParse(sub, out int userId))
-                {
-                    context.Fail("Invalid subject claim.");
-                    return;
-                }
-
-                var dbUser = await db.Users.AsNoTracking().FirstOrDefaultAsync(u => u.Id == userId);
-                if (dbUser == null)
-                {
-                    context.Fail("User account no longer exists.");
-                    return;
-                }
-
-                // Ensure the effective role matches current DB state to prevent stale privilege retention
-                string currentRole = dbUser.Type >= 1 ? UserRoles.Admin : UserRoles.Member;
-                string? tokenRole = context.Principal?.FindFirstValue("role");
-                if (!string.Equals(currentRole, tokenRole, StringComparison.Ordinal))
-                {
-                    if (context.Principal?.Identity is ClaimsIdentity identity)
-                    {
-                        var oldRole = identity.FindFirst("role");
-                        if (oldRole != null) identity.RemoveClaim(oldRole);
-                        identity.AddClaim(new Claim("role", currentRole));
-                    }
-                }
+                context.Fail("Invalid subject claim.");
             }
+
+            return Task.CompletedTask;
         },
         OnChallenge = async context =>
         {
@@ -137,7 +107,7 @@ builder.Services.AddAuthentication(options =>
                 {
                     status = 401,
                     error = "invalid_token",
-                    error_description = "The access token is missing, expired, invalid, or revoked."
+                    error_description = "The access token is missing, expired, or invalid."
                 });
             }
         }
@@ -273,7 +243,7 @@ app.UseRouting();
 
 app.UseAuthentication();
 
-// 6. Silent Refresh Middleware for Browser Sessions (renews expired 15-min Access JWT using 7-day Refresh Token cookie)
+// 6. Silent Refresh Middleware for Browser Sessions (renews expired 10-min Access JWT using 7-day Refresh Token cookie)
 app.Use(async (context, next) =>
 {
     bool hasBearerHeader = context.Request.Headers.Authorization.Any(h =>

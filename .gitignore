@@ -84,5 +84,10 @@ Desktop.ini
 newman/
 /Media
 /wwwroot/uploads
+README_API_TESTING.md
+bin/Debug/net10.0/appsettings.json
+bin/Debug/net10.0/appsettings.json
+bin/Debug/net10.0/appsettings.json
+/obj
 /obj/Debug
-/obj/Debug
+*.cache

@@ -32,7 +32,6 @@ namespace Cosplabuilder.Views.Data
         public DbSet<OAuthClient> OAuthClients => Set<OAuthClient>();
         public DbSet<OAuthAuthorizationCode> OAuthAuthorizationCodes => Set<OAuthAuthorizationCode>();
         public DbSet<RefreshToken> RefreshTokens => Set<RefreshToken>();
-        public DbSet<RevokedAccessToken> RevokedAccessTokens => Set<RevokedAccessToken>();
         public DbSet<ExternalUserLogin> ExternalUserLogins => Set<ExternalUserLogin>();
 
         protected override void OnModelCreating(ModelBuilder modelBuilder)
@@ -183,13 +182,6 @@ namespace Cosplabuilder.Views.Data
                       .WithMany()
                       .HasForeignKey(rt => rt.UserId)
                       .OnDelete(DeleteBehavior.Cascade);
-            });
-
-            modelBuilder.Entity<RevokedAccessToken>(entity =>
-            {
-                entity.ToTable("RevokedAccessToken");
-                entity.HasKey(r => r.Id);
-                entity.HasIndex(r => r.Jti).IsUnique();
             });
 
             modelBuilder.Entity<ExternalUserLogin>(entity =>
